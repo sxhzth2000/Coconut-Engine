@@ -89,6 +89,9 @@ Thumbs.db
 clangLog.txt
 *.log
 
+# ImGui 运行时布局 (窗口位置/停靠, 每个用户不同, 不入库)
+imgui.ini
+
 # Windows 误产生的 NUL 重定向文件
 NUL
 NUL.obj

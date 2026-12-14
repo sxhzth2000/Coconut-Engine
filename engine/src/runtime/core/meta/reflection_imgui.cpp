@@ -145,7 +145,8 @@ namespace Coconut {
     }
 
     bool ReflectionImGui::drawFields(const char* type_name, void* instance, const char* label,
-                                     bool default_open) {
+                                     bool default_open, const std::function<void()>& extra_content,
+                                     const char* skip_suffix) {
         auto meta = Reflection::TypeMeta::newMetaFromName(type_name);
         if (!meta.isValid()) {
             return false;
@@ -165,7 +166,25 @@ namespace Coconut {
         const bool open = ImGui::CollapsingHeader(label, flags);
         if (open) {
             for (int i = 0; i < count; ++i) {
+                // 跳过由自定义 UI 接管的字段 (例如材质的贴图路径)
+                if (skip_suffix != nullptr && skip_suffix[0] != '\0') {
+                    const char* fname = fields[i].getFieldName();
+                    if (fname != nullptr) {
+                        const size_t flen = std::strlen(fname);
+                        const size_t slen = std::strlen(skip_suffix);
+                        if (flen >= slen &&
+                            std::strcmp(fname + flen - slen, skip_suffix) == 0) {
+                            continue;
+                        }
+                    }
+                }
+
                 drawField(fields[i], instance);
+            }
+
+            // 面板内的额外内容 (例如材质的贴图槽 UI)
+            if (extra_content) {
+                extra_content();
             }
         }
         return true;

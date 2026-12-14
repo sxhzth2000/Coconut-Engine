@@ -10,6 +10,8 @@
 #include <filesystem>
 
 #include <imgui.h>
+// DockBuilder API (首次布局用), 属于 ImGui 内部头
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
@@ -214,9 +216,15 @@ namespace Coconut {
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         // docking 分支: 启用窗口停靠
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        // 不写 imgui.ini / imgui_log.txt, 避免运行目录产生额外文件
-        io.IniFilename = nullptr;
+
+        // 布局持久化: 保存窗口位置 / 停靠 (docking) 关系到 imgui.ini。
+        // 下次启动自动恢复, 无需每次重排布局。
+        // 不写 imgui_log.txt (日志走 spdlog)。
+        io.IniFilename = "imgui.ini";
         io.LogFilename = nullptr;
+
+        // 布局文件不存在时, 先给出一次性的默认布局 (见下方 DockBuilder 逻辑)。
+        // 注意: 这里只判断文件是否存在, 真正的默认布局在第 313 行附近的 dockspace 初始化里。
 
         ImGui::StyleColorsDark();
         ImGuiStyle& style = ImGui::GetStyle();
@@ -307,6 +315,39 @@ namespace Coconut {
         m_imgui_initialized = false;
     }
 
+    void UIPass::setupDefaultLayout() {
+        // 只在首次运行 (imgui.ini 不存在) 时建立默认布局。
+        // 之后用户拖动 / 停靠的布局会保存到 imgui.ini, 下次自动恢复。
+        ImGuiIO& io = ImGui::GetIO();
+        const bool has_layout = std::filesystem::exists(io.IniFilename ? io.IniFilename : "");
+        if (has_layout) {
+            return;
+        }
+
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        // 与 DockSpaceOverViewport() 内部使用同一个 dockspace id,
+        // 否则 DockBuilder 会作用到一个空节点上。
+        ImGuiID dockspace_id = viewport->ID;
+
+        ImGui::DockBuilderRemoveNode(dockspace_id);
+        ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(dockspace_id, viewport->Size);
+
+        // 左侧主面板 (统计 / 渲染设置), 右侧实体检查器
+        ImGuiID dock_left  = dockspace_id;
+        ImGuiID dock_right = ImGui::DockBuilderSplitNode(dock_left, ImGuiDir_Right, 0.42f,
+                                                         nullptr, &dock_left);
+        ImGuiID dock_bottom = ImGui::DockBuilderSplitNode(dock_left, ImGuiDir_Down, 0.30f,
+                                                          nullptr, &dock_left);
+
+        ImGui::DockBuilderDockWindow("Coconut Engine", dock_left);
+        ImGui::DockBuilderDockWindow("Scene", dock_right);
+        ImGui::DockBuilderDockWindow("Asset", dock_bottom);
+        ImGui::DockBuilderFinish(dockspace_id);
+
+        LOG_INFO("ImGui: default dock layout created (saved to imgui.ini on next frame)");
+    }
+
     void UIPass::buildUI(const UIRenderStats& stats, UIRenderSettings& settings) {
         const ImVec4 accent(0.35f, 0.90f, 0.70f, 1.0f);
 
@@ -314,6 +355,9 @@ namespace Coconut {
         // 让下面的面板窗口可以停靠到屏幕边缘。
         // PassthruCentralNode 保持中央区域透明 (露出 3D 场景)。
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+
+        // 首次运行建立默认停靠布局; 之后由 imgui.ini 持久化恢复
+        setupDefaultLayout();
 
         ImGui::SetNextWindowPos(ImVec2(16.0f, 16.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(400.0f, 0.0f), ImGuiCond_FirstUseEver);
@@ -1030,13 +1074,11 @@ namespace Coconut {
         drawReflectiveComponent(registry, entity, "AmbientLightComponent", false);
         drawReflectiveComponent(registry, entity, "StaticMeshComponent", false);
         drawReflectiveComponent(registry, entity, "TextureRefComponent", false);
+        // PBRMaterialComponent 面板内含材质参数 + 贴图槽 (见 drawReflectiveComponent)
         drawReflectiveComponent(registry, entity, "PBRMaterialComponent", false);
         drawReflectiveComponent(registry, entity, "VisibilityComponent", true);
         // 反射 UI 可视化验证: 此组件的字段完全由反射驱动显示, 无手写控件
         drawReflectiveComponent(registry, entity, "ReflectionTestComponent", true);
-
-        // ---- 纹理槽 (可换贴图) ----
-        buildTextureSlots(entity);
 
         // ---- 非反射组件 (只读引用, 手写) ----
         if (auto* mesh = registry.try_get<MeshComponent>(entity)) {
@@ -1063,44 +1105,38 @@ namespace Coconut {
     void UIPass::buildTextureSlots(entt::entity entity) {
         auto& registry = m_render_scene->registry();
 
-        const auto* material = registry.try_get<MaterialComponent>(entity);
-        if (!material || material->material_index < 0) {
+        // 贴图槽已并入 PBRMaterialComponent, 与材质参数同面板显示。
+        auto* pbr = registry.try_get<PBRMaterialComponent>(entity);
+        if (!pbr) {
             return;
         }
 
-        if (!ImGui::CollapsingHeader("Texture Slots (换纹理)")) {
-            return;
-        }
+        ImGui::Separator();
+        ImGui::TextDisabled("Textures (改路径后点 Load 生效)");
+        ImGui::TextDisabled("  material index: %d", 
+            (registry.try_get<MaterialComponent>(entity) 
+                ? registry.try_get<MaterialComponent>(entity)->material_index : -1));
 
-        // 确保组件的存在 (首次打开时为实体创建)
-        if (!registry.all_of<TextureSlotComponent>(entity)) {
-            registry.emplace<TextureSlotComponent>(entity);
-        }
-        auto& slots = registry.get<TextureSlotComponent>(entity);
-
-        ImGui::TextDisabled("material index: %d", material->material_index);
-        ImGui::TextDisabled("  修改后点 Load 生效 (首次会自动创建该实体的专属材质)");
-
-        // 槽位定义: 名称 + 组件字段指针
+        // 槽位定义: 名称 + 组件字段指针 + descriptor 槽位序号
         struct SlotDef {
-            const char*      label;
-            std::string*     path;
-            uint32_t         index;   // 与 shader / material 的槽位序号
+            const char*  label;
+            std::string* path;
+            uint32_t     index;
         };
         SlotDef defs[] = {
-            {"Base Color",        &slots.base_color_path,         0},
-            {"Metallic-Roughness", &slots.metallic_roughness_path, 1},
-            {"Normal",            &slots.normal_path,             2},
-            {"Occlusion",         &slots.occlusion_path,          3},
-            {"Emissive",          &slots.emissive_path,           4},
+            {"Base Color",         &pbr->base_color_texture,         0},
+            {"Metallic-Roughness", &pbr->metallic_roughness_texture, 1},
+            {"Normal",             &pbr->normal_texture,             2},
+            {"Occlusion",          &pbr->occlusion_texture,          3},
+            {"Emissive",           &pbr->emissive_texture,           4},
         };
 
+        // 输入缓冲: 每个实体一份 (用实体 id 做静态映射不现实, 用 ImGui ID 栈隔离即可)
         static char buffers[5][256] = {};
 
         for (int i = 0; i < 5; ++i) {
             SlotDef& def = defs[i];
 
-            // 路径变化时同步到输入缓冲
             if (std::strncmp(buffers[i], def.path->c_str(), sizeof(buffers[i]) - 1) != 0) {
                 std::snprintf(buffers[i], sizeof(buffers[i]), "%s", def.path->c_str());
             }
@@ -1113,33 +1149,29 @@ namespace Coconut {
             }
             ImGui::SameLine();
             if (ImGui::Button("Load")) {
-                // 独立材质 + 换绑贴图。
-                // 模型实体可能有多个 submesh (各自材质), 需要全部换。
+                // 材质独立化 (被多个实体共用的材质会深拷贝), 再换绑贴图。
+                // 模型实体可能有多个 submesh, 全部替换。
                 const int32_t mat_index = m_render_resource->ensureEntityMaterial(entity);
 
                 bool any_ok = false;
                 if (mat_index >= 0) {
                     any_ok = m_render_resource->setMaterialTexture(mat_index, def.index,
-                                                                      *def.path);
+                                                                   *def.path);
                 }
-
-                // 模型实体: 把同一贴图应用到所有 submesh 的材质
                 if (auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
                     for (auto& entry : submesh->entries) {
                         if (entry.material_index >= 0 && entry.material_index != mat_index) {
                             if (m_render_resource->setMaterialTexture(entry.material_index,
-                                                                      def.index, *def.path)) {
+                                                                     def.index, *def.path)) {
                                 any_ok = true;
                             }
                         }
                     }
                 }
 
-                if (any_ok) {
-                    m_scene_status = std::string("Texture ") + def.label + " -> " + *def.path;
-                } else {
-                    m_scene_status = std::string("Texture load failed: ") + *def.path;
-                }
+                m_scene_status = any_ok
+                                     ? (std::string("Texture ") + def.label + " -> " + *def.path)
+                                     : (std::string("Texture load failed: ") + *def.path);
             }
             ImGui::SameLine();
             if (ImGui::Button("Clear")) {
@@ -1153,7 +1185,6 @@ namespace Coconut {
             ImGui::PopID();
         }
     }
-
     void UIPass::drawReflectiveComponent(entt::registry& registry, entt::entity entity,
                                          const char* component_type, bool default_open) {
         // 用组件名 -> 指针的映射找到实例, 再交给反射系统渲染字段
@@ -1179,7 +1210,12 @@ namespace Coconut {
             }
         } else if (std::strcmp(component_type, "PBRMaterialComponent") == 0) {
             if (auto* p = registry.try_get<PBRMaterialComponent>(entity)) {
-                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+                // 材质参数 + 贴图槽合并显示在同一面板。
+                // 跳过 *_texture 路径字段: 它们由 buildTextureSlots 用带 Load 按钮的
+                // 专用 UI 展示, 避免反射自动生成的 InputText 重复。
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open,
+                                            [this, entity]() { buildTextureSlots(entity); },
+                                            "_texture");
             }
         } else if (std::strcmp(component_type, "VisibilityComponent") == 0) {
             if (auto* p = registry.try_get<VisibilityComponent>(entity)) {
@@ -1259,6 +1295,7 @@ namespace Coconut {
     }
 
 }  // namespace Coconut
+
 
 
 

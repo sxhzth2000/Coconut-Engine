@@ -7,8 +7,8 @@
 - **延迟渲染**：单 render pass 三 subpass（G-Buffer → 延迟光照 → 前向透明），支持 PBR 材质
 - **IBL 环境光照**：EXR/HDR 环境贴图（tinyexr 解码），间接漫反射 + 镜面反射，equirect 采样
 - **ECS 场景**：基于 EnTT，实体/组件/系统分离，运行时增删实体即时生效
-- **运行时场景编辑**：ImGui 停靠界面，实体列表、组件检查器、几何/材质/灯光编辑
-- **可换纹理**：每个实体可独立指定 5 个 PBR 贴图槽位（base color / MR / normal / occlusion / emissive），自动创建专属材质避免影响其他实体
+- **运行时场景编辑**：ImGui 停靠界面（布局持久化到 `imgui.ini`），实体列表、组件检查器、几何/材质/灯光编辑
+- **可换纹理**：材质面板内直接指定 5 个 PBR 贴图槽位（base color / MR / normal / occlusion / emissive），自动创建专属材质避免影响其他实体
 - **场景持久化**：`.cscene`（JSON）存组件与几何来源配方，`.casset`（二进制）存网格/贴图，保存/加载/重启恢复
 - **资源系统**：glTF/glb 导入、运行时缓存、内置图元（Cube/Sphere/Plane/Cylinder/Capsule）
 - **反射系统**：基于 libclang 的代码生成，组件字段自动映射到 ImGui 控件与 JSON 序列化
@@ -62,7 +62,8 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 
 ### 换纹理（实体级材质独立化）
 
-- **`TextureSlotComponent`**：记录实体指定的 5 个贴图文件路径（源数据，可序列化）
+- **贴图槽内置于 `PBRMaterialComponent`**：5 个 `std::string` 路径字段与 PBR 参数
+  同属一个组件，UI 中合并成一个 Material 面板（参数在上、Textures 区在下）
 - UI 里改路径 → 点 `Load`：
   1. `ensureEntityMaterial(entity)`：若材质被多个实体共用，深拷贝出**专属材质**
      （重新分配 uniform buffer，descriptor 置空），并把实体与 `SubMeshEntry`
@@ -72,6 +73,15 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
   3. 下一帧 `refreshMaterialDescriptors()` 重建 descriptor，新贴图生效
 - 模型实体（多 submesh）换纹理时遍历所有 `SubMeshComponent::entries` 的材质，全部应用
 - 空的路径 = 恢复默认贴图（白/黑/平面法线）
+- 反射 UI 通过 `drawFields(..., skip_suffix="_texture")` 跳过这些路径字段，
+  由 `buildTextureSlots()` 提供带按钮的专用控件，避免重复显示
+
+### ImGui 布局持久化
+
+- `io.IniFilename = "imgui.ini"`：窗口位置、停靠（docking）、折叠状态自动保存/恢复
+- `setupDefaultLayout()`：仅在 `imgui.ini` 不存在时（首次运行）用 `DockBuilder`
+  建立默认布局（左主面板 / 右场景 / 下资源），之后由 ini 接管
+- `DockBuilder` 作用于 `viewport->ID`，与 `DockSpaceOverViewport()` 保持一致
 
 ### 资源
 

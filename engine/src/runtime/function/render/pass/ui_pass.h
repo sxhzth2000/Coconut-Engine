@@ -125,6 +125,10 @@ namespace Coconut {
         // 纹理槽编辑区 (每个实体可独立换 5 个 PBR 贴图)
         void buildTextureSlots(entt::entity entity);
 
+        // 首次运行 (无 imgui.ini) 时建立默认停靠布局;
+        // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。
+        void setupDefaultLayout();
+
         // 用反射渲染一个组件 (按组件类型名查实例)
         void drawReflectiveComponent(entt::registry& registry, entt::entity entity,
                                      const char* component_type, bool default_open);

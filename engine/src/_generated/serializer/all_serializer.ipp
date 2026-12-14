@@ -9,7 +9,6 @@
 #include "_generated\serializer\light_component.serializer.gen.h"
 #include "_generated\serializer\static_mesh_component.serializer.gen.h"
 #include "_generated\serializer\texture_ref_component.serializer.gen.h"
-#include "_generated\serializer\texture_slot_component.serializer.gen.h"
 #include "_generated\serializer\reflection_test_component.serializer.gen.h"
 namespace Coconut{
     template<>
@@ -258,6 +257,11 @@ namespace Coconut{
         ret_context["alpha_mode"] = Serializer::write(instance.alpha_mode);
         ret_context["double_sided"] = Serializer::write(instance.double_sided);
         ret_context["has_alpha_texture"] = Serializer::write(instance.has_alpha_texture);
+        ret_context["base_color_texture"] = Serializer::write(instance.base_color_texture);
+        ret_context["metallic_roughness_texture"] = Serializer::write(instance.metallic_roughness_texture);
+        ret_context["normal_texture"] = Serializer::write(instance.normal_texture);
+        ret_context["occlusion_texture"] = Serializer::write(instance.occlusion_texture);
+        ret_context["emissive_texture"] = Serializer::write(instance.emissive_texture);
         ret_context["dirty"] = Serializer::write(instance.dirty);
         return ret_context;
     }
@@ -294,6 +298,21 @@ namespace Coconut{
         }
         if(!json_context["has_alpha_texture"].is_null()){
             Serializer::read(json_context["has_alpha_texture"], instance.has_alpha_texture);
+        }
+        if(!json_context["base_color_texture"].is_null()){
+            Serializer::read(json_context["base_color_texture"], instance.base_color_texture);
+        }
+        if(!json_context["metallic_roughness_texture"].is_null()){
+            Serializer::read(json_context["metallic_roughness_texture"], instance.metallic_roughness_texture);
+        }
+        if(!json_context["normal_texture"].is_null()){
+            Serializer::read(json_context["normal_texture"], instance.normal_texture);
+        }
+        if(!json_context["occlusion_texture"].is_null()){
+            Serializer::read(json_context["occlusion_texture"], instance.occlusion_texture);
+        }
+        if(!json_context["emissive_texture"].is_null()){
+            Serializer::read(json_context["emissive_texture"], instance.emissive_texture);
         }
         if(!json_context["dirty"].is_null()){
             Serializer::read(json_context["dirty"], instance.dirty);
@@ -433,38 +452,6 @@ namespace Coconut{
         }
         if(!json_context["emissive_index"].is_null()){
             Serializer::read(json_context["emissive_index"], instance.emissive_index);
-        }
-        return instance;
-    }
-    template<>
-    Json Serializer::write(const TextureSlotComponent& instance){
-        Json ret_context = Json::object();
-        
-        ret_context["base_color_path"] = Serializer::write(instance.base_color_path);
-        ret_context["metallic_roughness_path"] = Serializer::write(instance.metallic_roughness_path);
-        ret_context["normal_path"] = Serializer::write(instance.normal_path);
-        ret_context["occlusion_path"] = Serializer::write(instance.occlusion_path);
-        ret_context["emissive_path"] = Serializer::write(instance.emissive_path);
-        return ret_context;
-    }
-    template<>
-    TextureSlotComponent& Serializer::read(const Json& json_context, TextureSlotComponent& instance){
-        assert(json_context.is_object());
-        
-        if(!json_context["base_color_path"].is_null()){
-            Serializer::read(json_context["base_color_path"], instance.base_color_path);
-        }
-        if(!json_context["metallic_roughness_path"].is_null()){
-            Serializer::read(json_context["metallic_roughness_path"], instance.metallic_roughness_path);
-        }
-        if(!json_context["normal_path"].is_null()){
-            Serializer::read(json_context["normal_path"], instance.normal_path);
-        }
-        if(!json_context["occlusion_path"].is_null()){
-            Serializer::read(json_context["occlusion_path"], instance.occlusion_path);
-        }
-        if(!json_context["emissive_path"].is_null()){
-            Serializer::read(json_context["emissive_path"], instance.emissive_path);
         }
         return instance;
     }

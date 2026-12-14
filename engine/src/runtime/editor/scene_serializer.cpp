@@ -197,16 +197,7 @@ namespace Coconut {
                 };
             }
 
-            // 纹理槽 (用户指定的贴图路径, Load 时重新加载)
-            if (const auto* slot = registry.try_get<TextureSlotComponent>(entity)) {
-                components["TextureSlotComponent"] = {
-                    {"base_color_path", slot->base_color_path},
-                    {"metallic_roughness_path", slot->metallic_roughness_path},
-                    {"normal_path", slot->normal_path},
-                    {"occlusion_path", slot->occlusion_path},
-                    {"emissive_path", slot->emissive_path},
-                };
-            }
+            // 纹理槽已并入 PBRMaterialComponent, 见下方序列化
 
             if (const auto* material = registry.try_get<MaterialComponent>(entity)) {
                 components["MaterialComponent"] = {
@@ -226,6 +217,12 @@ namespace Coconut {
                     {"alpha_mode", pbr->alpha_mode},
                     {"double_sided", pbr->double_sided},
                     {"has_alpha_texture", pbr->has_alpha_texture},
+                    // ---- 贴图槽 (用户指定的路径, Load 时重新加载) ----
+                    {"base_color_texture", pbr->base_color_texture},
+                    {"metallic_roughness_texture", pbr->metallic_roughness_texture},
+                    {"normal_texture", pbr->normal_texture},
+                    {"occlusion_texture", pbr->occlusion_texture},
+                    {"emissive_texture", pbr->emissive_texture},
                 };
             }
 
@@ -431,18 +428,7 @@ namespace Coconut {
                 registry.emplace<TextureRefComponent>(entity, tex);
             }
 
-            // 纹理槽 (用户指定的贴图路径)
-            if (components.contains("TextureSlotComponent")) {
-                const json& s = components["TextureSlotComponent"];
-
-                TextureSlotComponent slot;
-                slot.base_color_path         = s.value("base_color_path", std::string{});
-                slot.metallic_roughness_path = s.value("metallic_roughness_path", std::string{});
-                slot.normal_path             = s.value("normal_path", std::string{});
-                slot.occlusion_path          = s.value("occlusion_path", std::string{});
-                slot.emissive_path           = s.value("emissive_path", std::string{});
-                registry.emplace<TextureSlotComponent>(entity, slot);
-            }
+            // 纹理槽已并入 PBRMaterialComponent (见下)
 
             // Material 引用
             if (components.contains("MaterialComponent")) {
@@ -468,6 +454,13 @@ namespace Coconut {
                 pbr.alpha_mode        = p.value("alpha_mode", 0u);
                 pbr.double_sided      = p.value("double_sided", false);
                 pbr.has_alpha_texture = p.value("has_alpha_texture", false);
+
+                // ---- 贴图槽 (用户指定的路径) ----
+                pbr.base_color_texture         = p.value("base_color_texture", std::string{});
+                pbr.metallic_roughness_texture = p.value("metallic_roughness_texture", std::string{});
+                pbr.normal_texture             = p.value("normal_texture", std::string{});
+                pbr.occlusion_texture          = p.value("occlusion_texture", std::string{});
+                pbr.emissive_texture           = p.value("emissive_texture", std::string{});
 
                 registry.emplace<PBRMaterialComponent>(entity, pbr);
             }

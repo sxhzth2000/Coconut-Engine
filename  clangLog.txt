@@ -350,5 +350,4 @@ parser_header.o: .parser_build\parser_header.h \
   engine\src\runtime/resource/res_type/components/pbr_material_component.h \
   engine\src\runtime/resource/res_type/components/static_mesh_component.h \
   engine\src\runtime/resource/res_type/components/texture_ref_component.h \
-  engine\src\runtime/resource/res_type/components/texture_slot_component.h \
   engine\src\runtime/resource/res_type/components/reflection_test_component.h

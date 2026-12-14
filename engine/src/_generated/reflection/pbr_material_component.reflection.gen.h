@@ -73,6 +73,31 @@ namespace TypeFieldReflectionOparator{
         static void set_has_alpha_texture(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->has_alpha_texture = *static_cast<bool*>(field_value);}
         static void* get_has_alpha_texture(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->has_alpha_texture));}
         static bool isArray_has_alpha_texture(){ return false; }
+        static const char* getFieldName_base_color_texture(){ return "base_color_texture";}
+        static const char* getFieldTypeName_base_color_texture(){ return "std::string";}
+        static void set_base_color_texture(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->base_color_texture = *static_cast<std::string*>(field_value);}
+        static void* get_base_color_texture(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->base_color_texture));}
+        static bool isArray_base_color_texture(){ return false; }
+        static const char* getFieldName_metallic_roughness_texture(){ return "metallic_roughness_texture";}
+        static const char* getFieldTypeName_metallic_roughness_texture(){ return "std::string";}
+        static void set_metallic_roughness_texture(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->metallic_roughness_texture = *static_cast<std::string*>(field_value);}
+        static void* get_metallic_roughness_texture(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->metallic_roughness_texture));}
+        static bool isArray_metallic_roughness_texture(){ return false; }
+        static const char* getFieldName_normal_texture(){ return "normal_texture";}
+        static const char* getFieldTypeName_normal_texture(){ return "std::string";}
+        static void set_normal_texture(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->normal_texture = *static_cast<std::string*>(field_value);}
+        static void* get_normal_texture(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->normal_texture));}
+        static bool isArray_normal_texture(){ return false; }
+        static const char* getFieldName_occlusion_texture(){ return "occlusion_texture";}
+        static const char* getFieldTypeName_occlusion_texture(){ return "std::string";}
+        static void set_occlusion_texture(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->occlusion_texture = *static_cast<std::string*>(field_value);}
+        static void* get_occlusion_texture(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->occlusion_texture));}
+        static bool isArray_occlusion_texture(){ return false; }
+        static const char* getFieldName_emissive_texture(){ return "emissive_texture";}
+        static const char* getFieldTypeName_emissive_texture(){ return "std::string";}
+        static void set_emissive_texture(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->emissive_texture = *static_cast<std::string*>(field_value);}
+        static void* get_emissive_texture(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->emissive_texture));}
+        static bool isArray_emissive_texture(){ return false; }
         static const char* getFieldName_dirty(){ return "dirty";}
         static const char* getFieldTypeName_dirty(){ return "bool";}
         static void set_dirty(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->dirty = *static_cast<bool*>(field_value);}
@@ -166,6 +191,46 @@ namespace TypeFieldReflectionOparator{
             &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_has_alpha_texture,
             &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_has_alpha_texture);
         REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_has_alpha_texture);
+        FieldFunctionTuple* field_function_tuple_base_color_texture=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_base_color_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_base_color_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldName_base_color_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_base_color_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_base_color_texture);
+        REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_base_color_texture);
+        FieldFunctionTuple* field_function_tuple_metallic_roughness_texture=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_metallic_roughness_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_metallic_roughness_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldName_metallic_roughness_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_metallic_roughness_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_metallic_roughness_texture);
+        REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_metallic_roughness_texture);
+        FieldFunctionTuple* field_function_tuple_normal_texture=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_normal_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_normal_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldName_normal_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_normal_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_normal_texture);
+        REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_normal_texture);
+        FieldFunctionTuple* field_function_tuple_occlusion_texture=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_occlusion_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_occlusion_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldName_occlusion_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_occlusion_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_occlusion_texture);
+        REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_occlusion_texture);
+        FieldFunctionTuple* field_function_tuple_emissive_texture=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_emissive_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_emissive_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldName_emissive_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_emissive_texture,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_emissive_texture);
+        REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_emissive_texture);
         FieldFunctionTuple* field_function_tuple_dirty=new FieldFunctionTuple(
             &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_dirty,
             &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_dirty,

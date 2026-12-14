@@ -10,6 +10,5 @@
 #include "_generated\serializer\light_component.serializer.gen.h"
 #include "_generated\serializer\static_mesh_component.serializer.gen.h"
 #include "_generated\serializer\texture_ref_component.serializer.gen.h"
-#include "_generated\serializer\texture_slot_component.serializer.gen.h"
 #include "_generated\serializer\reflection_test_component.serializer.gen.h"
 

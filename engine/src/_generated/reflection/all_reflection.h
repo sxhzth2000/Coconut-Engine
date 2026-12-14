@@ -11,7 +11,6 @@
 #include "_generated\reflection\light_component.reflection.gen.h"
 #include "_generated\reflection\static_mesh_component.reflection.gen.h"
 #include "_generated\reflection\texture_ref_component.reflection.gen.h"
-#include "_generated\reflection\texture_slot_component.reflection.gen.h"
 #include "_generated\reflection\reflection_test_component.reflection.gen.h"
 
 namespace Coconut{
@@ -27,7 +26,6 @@ namespace Reflection{
         TypeWrappersRegister::LightComponent();
         TypeWrappersRegister::StaticMeshComponent();
         TypeWrappersRegister::TextureRefComponent();
-        TypeWrappersRegister::TextureSlotComponent();
         TypeWrappersRegister::ReflectionTestComponent();
     }
 }
