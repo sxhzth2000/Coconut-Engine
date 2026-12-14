@@ -1,4 +1,4 @@
-﻿//
+//
 // Created by tanhao on 2026/7/30.
 //
 // GPU 资源创建: 把 CPU 端场景数据转换成 Vulkan 资源。
@@ -223,6 +223,10 @@ namespace Coconut {
         }
 
         LOG_INFO("rebuildGeometryFromRecipes: rebuilt {} entities", entities.size());
+
+        // 几何重建完成后, 材质表已就绪。此时才能按 PBR 组件的贴图路径
+        // 重新加载贴图 (否则会作用在旧的/空的材质表上, 被上面的重建覆盖)。
+        applyTextureSlotsFromComponents();
     }
 
     void RenderResource::initializeEmpty() {
@@ -1280,6 +1284,71 @@ namespace Coconut {
         LOG_INFO("setMaterialTexture: material {} slot {} -> '{}'", material_index, slot,
                  path.empty() ? "(default)" : path);
         return true;
+    }
+
+    void RenderResource::applyTextureSlotsFromComponents() {
+        if (!m_rhi) {
+            return;
+        }
+
+        auto& scene    = m_global_render_resource._render_scene;
+        auto& registry = scene.registry();
+
+        // 遍历所有带 PBRMaterialComponent 的实体, 把它们的贴图路径重新加载到 GPU。
+        auto view = registry.view<PBRMaterialComponent>();
+        for (auto [entity, pbr] : view.each()) {
+            // 收集需要换绑的槽位 (只处理非空路径)
+            const std::pair<const std::string*, uint32_t> slots[5] = {
+                {&pbr.base_color_texture,         0},
+                {&pbr.metallic_roughness_texture, 1},
+                {&pbr.normal_texture,             2},
+                {&pbr.occlusion_texture,          3},
+                {&pbr.emissive_texture,           4},
+            };
+
+            bool has_any = false;
+            for (const auto& [path, slot] : slots) {
+                (void)slot;
+                if (!path->empty()) {
+                    has_any = true;
+                    break;
+                }
+            }
+            if (!has_any) {
+                continue;
+            }
+
+            // 收集该实体需要换绑的所有材质索引
+            std::vector<int32_t> material_indices;
+
+            if (auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
+                // 模型实体: 材质在 SubMeshComponent 的 entries 里 (每个 submesh 一个)
+                for (const auto& entry : submesh->entries) {
+                    if (entry.material_index >= 0) {
+                        material_indices.push_back(entry.material_index);
+                    }
+                }
+            } else if (auto* material_ref = registry.try_get<MaterialComponent>(entity)) {
+                // 内置图元: 材质在 MaterialComponent 上 (先独立化, 避免影响共享材质)
+                if (material_ref->material_index >= 0) {
+                    const int32_t idx = ensureEntityMaterial(entity);
+                    if (idx >= 0) {
+                        material_indices.push_back(idx);
+                    }
+                }
+            }
+
+            // 逐个材质、逐个槽位换绑
+            for (int32_t mat_index : material_indices) {
+                for (const auto& [path, slot] : slots) {
+                    if (!path->empty()) {
+                        setMaterialTexture(mat_index, slot, *path);
+                    }
+                }
+            }
+        }
+
+        LOG_INFO("applyTextureSlotsFromComponents: texture slots reapplied");
     }
 
     bool RenderResource::appendScene(const SceneData& scene,

@@ -238,6 +238,15 @@ namespace Coconut {
         bool hasEnvironmentMap() const {
             return m_global_render_resource._has_environment_map;
         }
+        const std::string& environmentMapPath() const {
+            return m_global_render_resource._environment_map_path;
+        }
+
+        // 从 ECS 组件的贴图路径重新加载并绑定贴图。
+        // 用于场景反序列化后: PBRMaterialComponent 的 5 个 *_texture 字段只保存了
+        // 文件路径, 需要在 GPU 侧重新加载。逐实体调用 ensureEntityMaterial 独立化
+        // 材质后再 setMaterialTexture。
+        void applyTextureSlotsFromComponents();
 
         // 顶点/索引总数 (追加图元后更新)
         uint32_t vertexCount() const { return m_global_render_resource._vertex_count; }

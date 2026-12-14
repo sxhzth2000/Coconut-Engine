@@ -179,13 +179,25 @@ namespace Coconut {
         material.material_index = material_index;
         m_registry.emplace_or_replace<MaterialComponent>(entity, material);
 
-        PBRMaterialComponent pbr;
-        pbr.base_color_factor  = base_color;
-        pbr.metallic_factor    = metallic;
-        pbr.roughness_factor   = roughness;
-        pbr.alpha_mode         = 0;
-        pbr.has_alpha_texture  = false;
-        m_registry.emplace_or_replace<PBRMaterialComponent>(entity, pbr);
+        // 若实体已有 PBR 组件 (例如场景反序列化带贴图路径), 保留其贴图槽路径,
+        // 只更新材质参数; 否则新建。
+        PBRMaterialComponent* existing = m_registry.try_get<PBRMaterialComponent>(entity);
+        if (existing) {
+            existing->base_color_factor  = base_color;
+            existing->metallic_factor    = metallic;
+            existing->roughness_factor   = roughness;
+            existing->alpha_mode         = 0;
+            existing->has_alpha_texture  = false;
+            // 贴图路径字段保持不变 (base_color_texture 等)
+        } else {
+            PBRMaterialComponent pbr;
+            pbr.base_color_factor  = base_color;
+            pbr.metallic_factor    = metallic;
+            pbr.roughness_factor   = roughness;
+            pbr.alpha_mode         = 0;
+            pbr.has_alpha_texture  = false;
+            m_registry.emplace_or_replace<PBRMaterialComponent>(entity, pbr);
+        }
 
         rebuildMaterialMap();
     }

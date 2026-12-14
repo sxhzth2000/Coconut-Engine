@@ -404,9 +404,19 @@ namespace Coconut {
                 // 注意: buildUI 开头调用本函数, 此时尚未开始遍历实体, clear registry 安全。
                 std::snprintf(m_scene_path, sizeof(m_scene_path), "%s", path.c_str());
                 std::string error;
-                if (SceneSerializer::load(path, *m_render_scene, nullptr, &error)) {
+                SceneEnvironmentSettings env;
+                if (SceneSerializer::load(path, *m_render_scene, nullptr, &error, &env)) {
                     m_render_resource->requestGeometryRebuild();
                     m_render_scene->ensureSceneEntities();
+
+                    // 恢复环境贴图 (贴图槽已并入 rebuildGeometryFromRecipes 末尾)
+                    if (env.enabled && !env.environment_map_path.empty()) {
+                        m_render_resource->loadEnvironmentMap(env.environment_map_path);
+                        m_render_resource->setEnvironmentIntensity(env.environment_intensity);
+                        std::snprintf(m_env_map_path, sizeof(m_env_map_path), "%s",
+                                      env.environment_map_path.c_str());
+                    }
+
                     m_selected_entity = entt::null;
                     m_scene_status = "Loaded (drop): " + path;
                 } else {
@@ -843,7 +853,14 @@ namespace Coconut {
         if (ImGui::Button("Save")) {
             // 几何来源已记录在每个实体的 StaticMeshComponent 配方里,
             // asset_reference 不再用于恢复几何, 留空即可。
-            if (SceneSerializer::save(*m_render_scene, m_scene_path)) {
+            // 环境贴图设置也一起存盘。
+            SceneEnvironmentSettings env;
+            if (m_render_resource) {
+                env.environment_map_path = m_render_resource->environmentMapPath();
+                env.environment_intensity = m_render_resource->environmentIntensity();
+                env.enabled = m_render_resource->hasEnvironmentMap();
+            }
+            if (SceneSerializer::save(*m_render_scene, m_scene_path, {}, &env)) {
                 m_scene_status = std::string("Saved: ") + m_scene_path;
             } else {
                 m_scene_status = std::string("Save failed: ") + m_scene_path;
@@ -853,10 +870,11 @@ namespace Coconut {
         ImGui::SameLine();
         if (ImGui::Button("Load")) {
             std::string error;
+            SceneEnvironmentSettings env;
 
             // 1. 恢复所有实体/组件 (内部会 clear registry, 再按 JSON 重建)。
             //    包括每个几何实体的"来源配方" (StaticMeshComponent)。
-            if (!SceneSerializer::load(m_scene_path, *m_render_scene, nullptr, &error)) {
+            if (!SceneSerializer::load(m_scene_path, *m_render_scene, nullptr, &error, &env)) {
                 m_scene_status = std::string("Load failed: ") + error;
             } else {
                 // 2. 只恢复 CPU 组件; GPU 几何重建不能在这里做 (命令已录制,
@@ -866,6 +884,18 @@ namespace Coconut {
                 // 3. 确保场景始终有相机/灯光 (旧场景文件或删过相机时兜底)。
                 //    注意: load 末尾已恢复句柄, 这里只补缺失的。
                 m_render_scene->ensureSceneEntities();
+
+                // 4. 恢复环境贴图 (IBL)。
+                //    贴图槽的重新加载已合并进 rebuildGeometryFromRecipes() 末尾,
+                //    (几何重建在下一帧 tick 执行, 那时材质表已就绪)。
+                if (m_render_resource) {
+                    if (env.enabled && !env.environment_map_path.empty()) {
+                        m_render_resource->loadEnvironmentMap(env.environment_map_path);
+                        m_render_resource->setEnvironmentIntensity(env.environment_intensity);
+                        std::snprintf(m_env_map_path, sizeof(m_env_map_path), "%s",
+                                      env.environment_map_path.c_str());
+                    }
+                }
 
                 m_selected_entity = entt::null;
                 m_scene_status    = std::string("Loaded: ") + m_scene_path;

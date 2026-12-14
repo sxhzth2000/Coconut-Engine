@@ -82,6 +82,34 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 - 反射 UI 通过 `drawFields(..., skip_suffix="_texture")` 跳过这些路径字段，
   由 `buildTextureSlots()` 提供带按钮的专用控件，避免重复显示
 
+### 场景序列化（纹理 + 环境贴图）
+
+`.cscene`（JSON）完整保存可编辑状态：
+
+| 内容 | 序列化 |
+|---|---|
+| 实体组件（Transform / Mesh / PBR 参数 / StaticMesh 配方…） | ✅ |
+| **PBR 贴图路径**（5 个 `*_texture` 字段） | ✅ 存文件路径，加载时经 `applyTextureSlotsFromComponents()` 重新加载到 GPU |
+| **环境贴图**（路径 + 强度） | ✅ 存到 `environment` 块，加载时恢复 |
+
+**贴图槽重新加载的时序很关键**：它必须发生在**几何重建之后**
+（`rebuildGeometryFromRecipes()` 末尾调用），因为几何重建会 `resetGpuGeometry()`
+清空材质表再重建；若在重建前就换绑贴图，会被重建覆盖。
+因此：
+- UI Load / 拖放场景：先 `requestGeometryRebuild()` 置标志
+- 下一帧 tick：`processPendingRebuild()` → `rebuildGeometryFromRecipes()`
+  （重建几何 + 换绑贴图，两者顺序正确）
+- 环境贴图恢复独立进行（与几何无关）
+
+`applyTextureSlotsFromComponents()` 对两种实体分别处理：
+- **内置图元**：材质在 `MaterialComponent` 上，先 `ensureEntityMaterial()` 独立化再换绑
+- **模型**：材质在 `SubMeshComponent::entries` 里（每个 submesh 一个），直接逐个换绑
+
+> **关键 bug 修复**：`RenderScene::attachMaterial()` 之前用
+> `emplace_or_replace<PBRMaterialComponent>` 覆盖整个 PBR 组件，会把反序列化
+> 恢复的贴图路径字段清空。现在改为**先 try_get 检查已有组件**，只更新材质参数、
+> 保留贴图路径字段，这样几何重建后贴图槽信息不丢失。
+
 ### ImGui 布局持久化
 
 - `io.IniFilename = "imgui.ini"`：窗口位置、停靠（docking）、折叠状态自动保存/恢复

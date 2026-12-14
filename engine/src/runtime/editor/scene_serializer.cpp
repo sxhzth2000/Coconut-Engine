@@ -99,11 +99,21 @@ namespace Coconut {
     }  // namespace
 
     bool SceneSerializer::save(const RenderScene& scene, const std::string& output_path,
-                               const std::string& asset_reference) {
+                               const std::string& asset_reference,
+                               const SceneEnvironmentSettings* environment) {
         json root;
         root["version"]         = k_scene_version;
         root["asset_reference"] = asset_reference;
         root["entity_count"]    = scene.entityCount();
+
+        // 环境设置 (IBL 环境贴图等)
+        if (environment) {
+            root["environment"] = {
+                {"map_path", environment->environment_map_path},
+                {"intensity", environment->environment_intensity},
+                {"enabled", environment->enabled},
+            };
+        }
 
         const auto& registry = scene.registry();
         json        entities = json::array();
@@ -296,7 +306,8 @@ namespace Coconut {
     }
 
     bool SceneSerializer::load(const std::string& input_path, RenderScene& out_scene,
-                               std::string* out_asset_reference, std::string* out_error) {
+                               std::string* out_asset_reference, std::string* out_error,
+                               SceneEnvironmentSettings* out_environment) {
         std::ifstream file(resolveScenePath(input_path));
         if (!file.is_open()) {
             if (out_error) {
@@ -318,6 +329,20 @@ namespace Coconut {
 
         if (out_asset_reference) {
             *out_asset_reference = root.value("asset_reference", std::string{});
+        }
+
+        // 环境设置 (IBL 环境贴图等)
+        if (out_environment) {
+            if (root.contains("environment") && root["environment"].is_object()) {
+                const json& env = root["environment"];
+                out_environment->environment_map_path =
+                    env.value("map_path", std::string{});
+                out_environment->environment_intensity =
+                    env.value("intensity", 1.0f);
+                out_environment->enabled = env.value("enabled", true);
+            } else {
+                *out_environment = SceneEnvironmentSettings{};
+            }
         }
 
         out_scene.clear();

@@ -54,20 +54,30 @@ namespace Coconut {
                 // 1. 建立 GPU 基础设施 (默认贴图/材质表/storage buffer)
                 render_resource->initializeEmpty(m_rhi.get());
 
-                // 2. 恢复所有实体/组件 (含几何来源配方)
+                // 2. 恢复所有实体/组件 (含几何来源配方 + 环境设置)
                 std::string error;
+                SceneEnvironmentSettings env;
                 if (SceneSerializer::load(k_default_scene,
                                           render_resource->m_global_render_resource._render_scene,
-                                          nullptr, &error)) {
+                                          nullptr, &error, &env)) {
                     LOG_INFO("Restored saved scene from '{}'", k_default_scene);
                 } else {
                     LOG_WARN("Failed to restore saved scene ({}), keeping default entities", error);
                 }
 
-                // 3. 确保相机/灯光, 再按配方重建全部几何
+                // 3. 确保相机/灯光, 再按配方重建全部几何。
+                //    贴图槽重新加载已合并进 rebuildGeometryFromRecipes() 末尾。
                 render_resource->m_global_render_resource._render_scene.ensureSceneEntities();
                 render_resource->rebuildGeometryFromRecipes(
                     g_runtime_global_context.m_resource_manager.get());
+
+                // 3b. 恢复环境贴图 (场景里保存的, 若有效)
+                if (env.enabled && !env.environment_map_path.empty()) {
+                    render_resource->loadEnvironmentMap(env.environment_map_path);
+                    render_resource->setEnvironmentIntensity(env.environment_intensity);
+                    LOG_INFO("Restored environment map '{}' (intensity {})",
+                             env.environment_map_path, env.environment_intensity);
+                }
             } else {
                 // 没有保存的场景 -> 空场景
                 render_resource->initializeEmpty(m_rhi.get());
@@ -75,14 +85,15 @@ namespace Coconut {
             }
 
             // 4. 默认环境贴图 (IBL)。
-            //    EXR 解码 + 上传在 RHI 就绪后、pipeline init 之前完成,
-            //    这样 lighting descriptor 首次创建时就能绑定到它。
-            const char* k_default_env_map = "assert/grasslands_sunset_1k.exr";
-            if (std::filesystem::exists(k_default_env_map) ||
-                std::filesystem::exists(std::filesystem::path("engine") / k_default_env_map)) {
-                render_resource->loadEnvironmentMap(k_default_env_map);
-            } else {
-                LOG_INFO("Default environment map not found: {}", k_default_env_map);
+            //    只在场景没指定环境贴图时兜底加载默认值。
+            if (!render_resource->hasEnvironmentMap()) {
+                const char* k_default_env_map = "assert/grasslands_sunset_1k.exr";
+                if (std::filesystem::exists(k_default_env_map) ||
+                    std::filesystem::exists(std::filesystem::path("engine") / k_default_env_map)) {
+                    render_resource->loadEnvironmentMap(k_default_env_map);
+                } else {
+                    LOG_INFO("Default environment map not found: {}", k_default_env_map);
+                }
             }
         } else {
             LOG_ERROR("failed to cast RenderResourceBase to RenderResource");
