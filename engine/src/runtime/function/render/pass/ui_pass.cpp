@@ -1,0 +1,1269 @@
+//
+// UI pass (ImGui overlay)
+//
+
+#include "ui_pass.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <filesystem>
+
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+
+#include "runtime/core/base/macro.h"
+#include "runtime/core/meta/reflection_imgui.h"
+#include "runtime/function/render/render_scene.h"
+#include "runtime/function/global/global_context.h"
+#include "runtime/function/render/interface/vulkan/vulkan_rhi.h"
+#include "runtime/function/render/render_resource.h"
+#include "runtime/resource/asset_manager/asset_manager.h"
+#include "runtime/resource/primitives/primitive_mesh.h"
+#include "runtime/editor/scene_serializer.h"
+
+namespace Coconut {
+
+    UIPass::~UIPass() {
+        // 兜底: 正常情况下由 RenderSystem::destroy() 显式调用 destroy()
+        destroy();
+    }
+
+    void UIPass::destroy() {
+        if (!m_rhi) {
+            return;
+        }
+
+        LOG_INFO("UIPass::destroy start");
+
+        // 1. ImGui backend 必须先关闭: 它的字体贴图/descriptor 依赖 device
+        shutdownImGui();
+
+        // 2. framebuffer (附件是 swapchain image view, 由 RHI 拥有, 不能在这里销毁)
+        for (vk::Framebuffer& framebuffer : m_swap_chain_framebuffers) {
+            m_rhi->destroyFramebuffer(framebuffer);
+        }
+        m_swap_chain_framebuffers.clear();
+
+        // 3. render pass
+        m_rhi->destroyRenderPass(m_framebuffer.render_pass);
+
+        m_framebuffer.attachments.clear();
+        m_framebuffer.width  = 0;
+        m_framebuffer.height = 0;
+
+        LOG_INFO("UIPass::destroy end");
+    }
+
+    void UIPass::recreateSwapchainResources() {
+        if (!m_rhi) {
+            return;
+        }
+
+        LOG_INFO("UIPass::recreateSwapchainResources start");
+
+        // 1. 释放旧 framebuffer (附件是旧 swapchain image view)
+        for (vk::Framebuffer& framebuffer : m_swap_chain_framebuffers) {
+            m_rhi->destroyFramebuffer(framebuffer);
+        }
+        m_swap_chain_framebuffers.clear();
+
+        // 2. 释放旧 render pass (attachment format 可能随 swapchain 变化)
+        m_rhi->destroyRenderPass(m_framebuffer.render_pass);
+
+        // 3. 重建
+        setupRenderPass();
+        setupFramebuffers();
+
+        // 4. 同步 ImGui backend 的 image 数量 (它按 image 数量管理 per-frame 缓冲)
+        if (m_imgui_initialized) {
+            const uint32_t image_count =
+                static_cast<uint32_t>(m_rhi->getSwapchainInfo().image_views.size());
+            if (image_count >= 2) {
+                ImGui_ImplVulkan_SetMinImageCount(image_count);
+            }
+        }
+
+        LOG_INFO("UIPass::recreateSwapchainResources end");
+    }
+
+    void UIPass::init(const RenderPassInitInfo* info) {
+        LOG_INFO("UIPass::init begin");
+
+        RenderPass::init(info);
+
+        if (!m_rhi) {
+            LOG_ERROR("rhi is null!");
+            return;
+        }
+
+        setupRenderPass();
+        setupFramebuffers();
+        initImGui();
+
+        LOG_INFO("UIPass::init end");
+    }
+
+    void UIPass::setupRenderPass() {
+        const auto& swapchain_info = m_rhi->getSwapchainInfo();
+
+        m_framebuffer.width  = static_cast<int>(swapchain_info.extent.width);
+        m_framebuffer.height = static_cast<int>(swapchain_info.extent.height);
+
+        // UI pass 的附件就是 swapchain image:
+        //   - loadOp = Load, 保留主渲染 pass 的结果
+        //   - initialLayout = ColorAttachmentOptimal (与 MainCameraPass 的 finalLayout 一致)
+        //   - finalLayout = PresentSrcKHR, 由这个 pass 负责最终呈现布局
+        vk::AttachmentDescription color_attachment{};
+        color_attachment.format         = swapchain_info.image_format;
+        color_attachment.samples        = vk::SampleCountFlagBits::e1;
+        color_attachment.loadOp         = vk::AttachmentLoadOp::eLoad;
+        color_attachment.storeOp        = vk::AttachmentStoreOp::eStore;
+        color_attachment.stencilLoadOp  = vk::AttachmentLoadOp::eDontCare;
+        color_attachment.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+        color_attachment.initialLayout  = vk::ImageLayout::eColorAttachmentOptimal;
+        color_attachment.finalLayout    = vk::ImageLayout::ePresentSrcKHR;
+
+        vk::AttachmentReference color_reference{};
+        color_reference.attachment = 0;
+        color_reference.layout     = vk::ImageLayout::eColorAttachmentOptimal;
+
+        vk::SubpassDescription subpass{};
+        subpass.pipelineBindPoint    = vk::PipelineBindPoint::eGraphics;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments    = &color_reference;
+
+        // 上一个 pass 写入 swapchain image、本 pass 以 Load 方式读取并混合,
+        // 因此需要把颜色写入的可见性延伸到本 pass。
+        vk::SubpassDependency dependencies[2] = {};
+
+        dependencies[0].srcSubpass      = VK_SUBPASS_EXTERNAL;
+        dependencies[0].dstSubpass      = 0;
+        dependencies[0].srcStageMask    = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        dependencies[0].srcAccessMask   = vk::AccessFlagBits::eColorAttachmentWrite;
+        dependencies[0].dstStageMask    = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        dependencies[0].dstAccessMask   = vk::AccessFlagBits::eColorAttachmentRead |
+                                          vk::AccessFlagBits::eColorAttachmentWrite;
+        dependencies[0].dependencyFlags = vk::DependencyFlagBits::eByRegion;
+
+        dependencies[1].srcSubpass      = 0;
+        dependencies[1].dstSubpass      = VK_SUBPASS_EXTERNAL;
+        dependencies[1].srcStageMask    = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        dependencies[1].srcAccessMask   = vk::AccessFlagBits::eColorAttachmentWrite;
+        dependencies[1].dstStageMask    = vk::PipelineStageFlagBits::eBottomOfPipe;
+        dependencies[1].dstAccessMask   = {};
+        dependencies[1].dependencyFlags = vk::DependencyFlagBits::eByRegion;
+
+        vk::RenderPassCreateInfo render_pass_info{};
+        render_pass_info.attachmentCount = 1;
+        render_pass_info.pAttachments    = &color_attachment;
+        render_pass_info.subpassCount    = 1;
+        render_pass_info.pSubpasses      = &subpass;
+        render_pass_info.dependencyCount = 2;
+        render_pass_info.pDependencies   = dependencies;
+
+        if (!m_rhi->createRenderPass(render_pass_info, m_framebuffer.render_pass)) {
+            LOG_ERROR("failed to create UI render pass");
+        }
+    }
+
+    void UIPass::setupFramebuffers() {
+        const auto& swapchain_info = m_rhi->getSwapchainInfo();
+
+        m_swap_chain_framebuffers.resize(swapchain_info.image_views.size());
+
+        for (size_t i = 0; i < swapchain_info.image_views.size(); ++i) {
+            vk::ImageView attachment = swapchain_info.image_views[i];
+
+            vk::FramebufferCreateInfo framebuffer_info{};
+            framebuffer_info.renderPass      = m_framebuffer.render_pass;
+            framebuffer_info.attachmentCount = 1;
+            framebuffer_info.pAttachments    = &attachment;
+            framebuffer_info.width           = swapchain_info.extent.width;
+            framebuffer_info.height          = swapchain_info.extent.height;
+            framebuffer_info.layers          = 1;
+
+            if (!m_rhi->createFramebuffer(framebuffer_info, m_swap_chain_framebuffers[i])) {
+                LOG_ERROR("failed to create UI framebuffer: {}", i);
+            }
+        }
+
+        LOG_INFO("UI framebuffers created: {}", m_swap_chain_framebuffers.size());
+    }
+
+    void UIPass::initImGui() {
+        auto* vulkan_rhi = dynamic_cast<VulkanRHI*>(m_rhi.get());
+        if (!vulkan_rhi || !vulkan_rhi->m_device) {
+            LOG_ERROR("UIPass requires VulkanRHI");
+            return;
+        }
+
+        if (vulkan_rhi->m_window == nullptr) {
+            LOG_ERROR("window is null");
+            return;
+        }
+
+        if (ImGui::GetCurrentContext() != nullptr) {
+            LOG_WARN("ImGui context already exists, UI pass will reuse it");
+        } else {
+            ImGui::CreateContext();
+        }
+
+        ImGuiIO& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        // docking 分支: 启用窗口停靠
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+        // 不写 imgui.ini / imgui_log.txt, 避免运行目录产生额外文件
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+
+        ImGui::StyleColorsDark();
+        ImGuiStyle& style = ImGui::GetStyle();
+        style.WindowRounding    = 6.0f;
+        style.ChildRounding     = 4.0f;
+        style.FrameRounding     = 4.0f;
+        style.PopupRounding     = 4.0f;
+        style.ScrollbarRounding = 4.0f;
+        style.GrabRounding      = 4.0f;
+        style.WindowBorderSize  = 1.0f;
+        style.WindowPadding     = ImVec2(12.0f, 12.0f);
+
+        ImVec4* colors = style.Colors;
+        colors[ImGuiCol_WindowBg]           = ImVec4(0.055f, 0.065f, 0.085f, 0.94f);
+        colors[ImGuiCol_TitleBg]            = ImVec4(0.080f, 0.100f, 0.120f, 1.00f);
+        colors[ImGuiCol_TitleBgActive]      = ImVec4(0.100f, 0.220f, 0.190f, 1.00f);
+        colors[ImGuiCol_CheckMark]          = ImVec4(0.350f, 0.900f, 0.700f, 1.00f);
+        colors[ImGuiCol_SliderGrab]         = ImVec4(0.300f, 0.800f, 0.620f, 1.00f);
+        colors[ImGuiCol_SliderGrabActive]   = ImVec4(0.400f, 0.950f, 0.750f, 1.00f);
+        colors[ImGuiCol_Separator]          = ImVec4(1.000f, 1.000f, 1.000f, 0.12f);
+        colors[ImGuiCol_SeparatorHovered]   = ImVec4(0.350f, 0.900f, 0.700f, 0.60f);
+        colors[ImGuiCol_Button]             = ImVec4(0.140f, 0.260f, 0.240f, 1.00f);
+        colors[ImGuiCol_ButtonHovered]      = ImVec4(0.200f, 0.400f, 0.340f, 1.00f);
+        colors[ImGuiCol_ButtonActive]       = ImVec4(0.250f, 0.500f, 0.420f, 1.00f);
+
+        if (!ImGui_ImplGlfw_InitForVulkan(vulkan_rhi->m_window, true)) {
+            LOG_ERROR("failed to initialize ImGui GLFW backend");
+            ImGui::DestroyContext();
+            return;
+        }
+
+        ImGui_ImplVulkan_InitInfo init_info{};
+        init_info.ApiVersion       = VK_API_VERSION_1_2;
+        init_info.Instance         = static_cast<VkInstance>(vulkan_rhi->m_instance);
+        init_info.PhysicalDevice   = static_cast<VkPhysicalDevice>(vulkan_rhi->m_physical_device);
+        init_info.Device           = static_cast<VkDevice>(vulkan_rhi->m_device);
+        init_info.QueueFamily      = vulkan_rhi->m_queue_indices.graphics_family.value();
+        init_info.Queue            = static_cast<VkQueue>(vulkan_rhi->m_graphics_queue);
+        // 由 ImGui 内部创建 descriptor pool (带 FREE_DESCRIPTOR_SET 标志)
+        init_info.DescriptorPool     = VK_NULL_HANDLE;
+        init_info.DescriptorPoolSize = 16;
+        // v1.93+: RenderPass/Subpass/MSAASamples 移入 PipelineInfoMain
+        init_info.PipelineInfoMain.RenderPass   = static_cast<VkRenderPass>(m_framebuffer.render_pass);
+        init_info.PipelineInfoMain.Subpass      = 0;
+        init_info.PipelineInfoMain.MSAASamples  = VK_SAMPLE_COUNT_1_BIT;
+        // ImGui 的 per-frame 顶点/索引缓冲数量与 swapchain image 数量一致,
+        // 避免 3 帧在飞时复用还在 GPU 上使用的缓冲。
+        const uint32_t swapchain_image_count =
+            static_cast<uint32_t>(m_rhi->getSwapchainInfo().image_views.size());
+        init_info.MinImageCount = swapchain_image_count;
+        init_info.ImageCount    = swapchain_image_count;
+        init_info.CheckVkResultFn    = [](VkResult err) {
+            if (err != VK_SUCCESS) {
+                LOG_ERROR("ImGui Vulkan backend error: {}", static_cast<int>(err));
+            }
+        };
+
+        if (!ImGui_ImplVulkan_Init(&init_info)) {
+            LOG_ERROR("failed to initialize ImGui Vulkan backend");
+            ImGui_ImplGlfw_Shutdown();
+            ImGui::DestroyContext();
+            return;
+        }
+
+        // v1.93+: 字体纹理由 ImGui_ImplVulkan_Init() 内部自动创建,
+        // CreateFontsTexture() 已被移除。
+        m_imgui_initialized = true;
+
+        LOG_INFO("ImGui initialized (Vulkan backend, {} swapchain images)", init_info.ImageCount);
+    }
+
+    void UIPass::shutdownImGui() {
+        if (!m_imgui_initialized) {
+            return;
+        }
+
+        if (m_rhi) {
+            auto* vulkan_rhi = dynamic_cast<VulkanRHI*>(m_rhi.get());
+            if (vulkan_rhi && vulkan_rhi->m_device) {
+                (void)vulkan_rhi->m_device.waitIdle();
+            }
+        }
+
+        ImGui_ImplVulkan_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+
+        m_imgui_initialized = false;
+    }
+
+    void UIPass::buildUI(const UIRenderStats& stats, UIRenderSettings& settings) {
+        const ImVec4 accent(0.35f, 0.90f, 0.70f, 1.0f);
+
+        // docking 分支: 创建覆盖整个 viewport 的 dockspace,
+        // 让下面的面板窗口可以停靠到屏幕边缘。
+        // PassthruCentralNode 保持中央区域透明 (露出 3D 场景)。
+        ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+
+        ImGui::SetNextWindowPos(ImVec2(16.0f, 16.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 0.0f), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Coconut Engine");
+
+        // ---- 统计 (默认展开) ----
+        if (ImGui::CollapsingHeader("Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::Text("FPS: %.1f  (%.2f ms)", stats.fps, stats.frame_time_ms);
+            ImGui::Text("Time: %.1f s", stats.total_time);
+            ImGui::Text("Resolution: %u x %u", stats.width, stats.height);
+            ImGui::Text("Draw calls: %u  (deferred %u / forward %u)", stats.draw_calls,
+                        stats.draw_calls - stats.transparent_draw_calls,
+                        stats.transparent_draw_calls);
+            ImGui::Text("Vertices: %u   Triangles: %u", stats.vertex_count, stats.triangle_count);
+            ImGui::Text("ECS entities: %u", stats.entity_count);
+        }
+
+        // ---- Render Settings ----
+        if (ImGui::CollapsingHeader("Render Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::SliderFloat("Sun intensity", &settings.light_intensity, 0.0f, 10.0f, "%.2f");
+            ImGui::SliderFloat("Ambient intensity", &settings.ambient_intensity, 0.0f, 1.0f, "%.2f");
+
+            // ---- 环境贴图 (IBL) ----
+            ImGui::SeparatorText("Environment Map (IBL)");
+            ImGui::SetNextItemWidth(-110.0f);
+            ImGui::InputText("##env_path", m_env_map_path, IM_ARRAYSIZE(m_env_map_path));
+            ImGui::SameLine();
+            if (ImGui::Button("Load Env")) {
+                if (m_render_resource) {
+                    if (m_render_resource->loadEnvironmentMap(m_env_map_path)) {
+                        m_scene_status = std::string("Loaded env map: ") + m_env_map_path;
+                    } else {
+                        m_scene_status = std::string("Failed to load env map: ") + m_env_map_path;
+                    }
+                }
+            }
+
+            // 环境光强度 (直接作用于 shader 的 frame.light_color.w)
+            float env_intensity = m_render_resource
+                                      ? m_render_resource->environmentIntensity()
+                                      : 1.0f;
+            if (ImGui::SliderFloat("Env intensity", &env_intensity, 0.0f, 4.0f, "%.2f")) {
+                if (m_render_resource) {
+                    m_render_resource->setEnvironmentIntensity(env_intensity);
+                }
+            }
+
+            const bool has_env = m_render_resource && m_render_resource->hasEnvironmentMap();
+            ImGui::TextDisabled("  %s", has_env ? "environment map loaded (IBL active)"
+                                                : "no environment map (constant ambient)");
+        }
+
+        // ---- Transparent Material ----
+        if (ImGui::CollapsingHeader("Transparent Material")) {
+            // 目标等效不透明度: 0 = 完全透明, 1 = 完全不透明
+            ImGui::SliderFloat("Glass opacity", &settings.glass_opacity, 0.0f, 1.0f, "%.3f");
+            ImGui::TextDisabled("  transmission %.1f%%   (0 = invisible, 1 = solid)",
+                                (1.0f - settings.glass_opacity) * 100.0f);
+            if (ImGui::Button("Reset glass opacity")) {
+                settings.glass_opacity = 0.11f;
+            }
+        }
+
+        // ---- Time ----
+        if (ImGui::CollapsingHeader("Time")) {
+            ImGui::SliderFloat("Frame rate limit", &settings.target_frame_rate, 0.0f, 240.0f, "%.0f");
+            ImGui::TextDisabled("  0 = unlimited");
+        }
+
+        // ---- Panels ----
+        if (ImGui::CollapsingHeader("Panels", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::Checkbox("Show scene inspector", &settings.show_scene_inspector);
+            ImGui::Checkbox("Show assets", &settings.show_asset_panel);
+            ImGui::Checkbox("ImGui demo", &settings.show_imgui_demo);
+        }
+
+        ImGui::TextDisabled("G-Buffer: normal | albedo | ARM + D32 depth");
+
+        ImGui::End();
+
+        if (settings.show_scene_inspector) {
+            buildSceneInspector();
+        }
+
+        if (settings.show_asset_panel) {
+            buildAssetPanel();
+        }
+
+        if (settings.show_imgui_demo) {
+            ImGui::ShowDemoWindow(&settings.show_imgui_demo);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 资源系统面板
+    //
+    // 展示 ResourceManager 的缓存状态: 每个资源的加载来源 (.casset 还是源文件)、
+    // 耗时、引用计数、状态, 并提供强制重载与热重载检查。
+    // -------------------------------------------------------------------------
+    void UIPass::buildAssetPanel() {
+        auto asset_manager = g_runtime_global_context.m_resource_manager;
+        if (!asset_manager) {
+            return;
+        }
+
+        ImGui::SetNextWindowPos(ImVec2(432.0f, 552.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(560.0f, 280.0f), ImGuiCond_FirstUseEver);
+
+        if (!ImGui::Begin("Assets")) {
+            ImGui::End();
+            return;
+        }
+
+        ImGui::Text("Cache hits: %u   Total loads: %u", asset_manager->cacheHits(),
+                    asset_manager->totalLoads());
+        ImGui::Separator();
+
+        const auto records = asset_manager->getAllRecords();
+
+        if (records.empty()) {
+            ImGui::TextDisabled("No assets loaded yet.");
+            ImGui::End();
+            return;
+        }
+
+        if (ImGui::BeginTable("assets", 5,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                  ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Asset");
+            ImGui::TableSetupColumn("State");
+            ImGui::TableSetupColumn("Source");
+            ImGui::TableSetupColumn("Time");
+            ImGui::TableSetupColumn("Refs");
+            ImGui::TableHeadersRow();
+
+            for (const AssetRecord* record : records) {
+                if (!record) {
+                    continue;
+                }
+
+                ImGui::TableNextRow();
+
+                // 资源名
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(record->source_path.c_str());
+
+                // 状态
+                ImGui::TableSetColumnIndex(1);
+                switch (record->state) {
+                    case AssetLoadState::Ready:
+                        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f), "Ready");
+                        break;
+                    case AssetLoadState::Loading:
+                        ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), "Loading");
+                        break;
+                    case AssetLoadState::Failed:
+                        ImGui::TextColored(ImVec4(0.9f, 0.35f, 0.35f, 1.0f), "Failed");
+                        break;
+                    default:
+                        ImGui::TextDisabled("NotLoaded");
+                        break;
+                }
+
+                // 来源: 二进制还是源文件
+                ImGui::TableSetColumnIndex(2);
+                if (record->state == AssetLoadState::Ready) {
+                    ImGui::TextColored(record->loaded_from_binary
+                                           ? ImVec4(0.5f, 0.85f, 1.0f, 1.0f)
+                                           : ImVec4(0.85f, 0.75f, 0.5f, 1.0f),
+                                       "%s", record->loaded_from_binary ? ".casset" : "source");
+                } else {
+                    ImGui::TextDisabled("-");
+                }
+
+                // 耗时
+                ImGui::TableSetColumnIndex(3);
+                ImGui::Text("%.2f ms", record->load_time_ms);
+
+                // 引用计数
+                ImGui::TableSetColumnIndex(4);
+                ImGui::Text("%u", record->ref_count);
+            }
+
+            ImGui::EndTable();
+        }
+
+        // 失败原因
+        for (const AssetRecord* record : records) {
+            if (record && record->state == AssetLoadState::Failed && !record->error.empty()) {
+                ImGui::TextColored(ImVec4(0.9f, 0.35f, 0.35f, 1.0f), "%s: %s",
+                                   record->source_path.c_str(), record->error.c_str());
+            }
+        }
+
+        ImGui::Separator();
+
+        // 操作按钮
+        if (ImGui::Button("Check hot reload")) {
+            const auto reloaded = asset_manager->checkHotReload();
+            if (reloaded.empty()) {
+                LOG_INFO("ResourceManager: no source file changed");
+            }
+        }
+
+        ImGui::SameLine();
+        ImGui::TextDisabled("(source .gltf changed -> reimport + reload)");
+
+        ImGui::End();
+    }
+
+    // -------------------------------------------------------------------------
+    // ECS 组件检视器
+    //
+    // 左侧实体列表 (支持名称过滤 + 只看透明材质), 右侧显示选中实体的
+    // Transform / Mesh / Material / PBRMaterial / Visibility 组件属性。
+    // -------------------------------------------------------------------------
+    void UIPass::buildSceneInspector() {
+        if (!m_render_scene) {
+            return;
+        }
+
+        ImGui::SetNextWindowPos(ImVec2(432.0f, 16.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(560.0f, 520.0f), ImGuiCond_FirstUseEver);
+
+        if (!ImGui::Begin("Scene Inspector (ECS)")) {
+            ImGui::End();
+            return;
+        }
+
+        auto& registry = m_render_scene->registry();
+
+        // ---------------- 场景存取栏 ----------------
+        buildSceneToolbar();
+
+        ImGui::Separator();
+
+        // ---------------- 实体列表 ----------------
+        ImGui::Text("Entities: %zu", registry.view<MeshComponent>().size());
+        ImGui::SameLine();
+        ImGui::Checkbox("Transparent only", &m_filter_transparent_only);
+
+        // 添加 / 复制 / 删除
+        buildAddEntityMenu();
+
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##filter", "filter by name...", m_entity_filter,
+                                 IM_ARRAYSIZE(m_entity_filter));
+
+        const std::string filter_lower = [&] {
+            std::string s(m_entity_filter);
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        }();
+
+        ImGui::BeginChild("entity_list", ImVec2(200.0f, 0.0f), true);
+
+        // 显示所有具名实体 (含相机/灯光等场景级实体)
+        auto view = registry.view<NameComponent>();
+        for (auto [entity, name] : view.each()) {
+            // 透明过滤 (只对有网格的实体有意义)
+            if (m_filter_transparent_only &&
+                (!registry.all_of<TransparentTag>(entity) ||
+                 !registry.all_of<MeshComponent>(entity))) {
+                continue;
+            }
+
+            // 名称过滤
+            if (!filter_lower.empty()) {
+                std::string name_lower = name.name;
+                std::transform(name_lower.begin(), name_lower.end(), name_lower.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (name_lower.find(filter_lower) == std::string::npos) {
+                    continue;
+                }
+            }
+
+            const bool is_transparent = registry.all_of<TransparentTag>(entity);
+            const bool selected = (m_selected_entity == entity);
+
+            if (is_transparent) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.85f, 1.0f, 1.0f));
+            }
+
+            char label[160];
+            std::snprintf(label, sizeof(label), "%s%s", name.name.c_str(),
+                          is_transparent ? "  [T]" : "");
+
+            if (ImGui::Selectable(label, selected)) {
+                m_selected_entity = entity;
+            }
+
+            if (is_transparent) {
+                ImGui::PopStyleColor();
+            }
+        }
+
+        ImGui::EndChild();
+
+        // ---------------- 组件属性 ----------------
+        ImGui::SameLine();
+        ImGui::BeginChild("components", ImVec2(0.0f, 0.0f), true);
+
+        if (m_selected_entity != entt::null && registry.valid(m_selected_entity)) {
+            buildEntityComponents(m_selected_entity);
+        } else {
+            ImGui::TextDisabled("Select an entity to inspect its components.");
+        }
+
+        ImGui::EndChild();
+
+        ImGui::End();
+    }
+
+    // -------------------------------------------------------------------------
+    // 场景存取栏
+    // -------------------------------------------------------------------------
+    void UIPass::buildSceneToolbar() {
+        if (!m_render_scene) {
+            return;
+        }
+
+        ImGui::SeparatorText("Scene");
+
+        ImGui::SetNextItemWidth(-160.0f);
+        ImGui::InputText("##scene_path", m_scene_path, IM_ARRAYSIZE(m_scene_path));
+
+        ImGui::SameLine();
+        if (ImGui::Button("Save")) {
+            // 几何来源已记录在每个实体的 StaticMeshComponent 配方里,
+            // asset_reference 不再用于恢复几何, 留空即可。
+            if (SceneSerializer::save(*m_render_scene, m_scene_path)) {
+                m_scene_status = std::string("Saved: ") + m_scene_path;
+            } else {
+                m_scene_status = std::string("Save failed: ") + m_scene_path;
+            }
+        }
+
+        ImGui::SameLine();
+        if (ImGui::Button("Load")) {
+            std::string error;
+
+            // 1. 恢复所有实体/组件 (内部会 clear registry, 再按 JSON 重建)。
+            //    包括每个几何实体的"来源配方" (StaticMeshComponent)。
+            if (!SceneSerializer::load(m_scene_path, *m_render_scene, nullptr, &error)) {
+                m_scene_status = std::string("Load failed: ") + error;
+            } else {
+                // 2. 只恢复 CPU 组件; GPU 几何重建不能在这里做 (命令已录制,
+                //    此时销毁旧 buffer 会触发 VUID)。改为请求下一帧重建。
+                m_render_resource->requestGeometryRebuild();
+
+                // 3. 确保场景始终有相机/灯光 (旧场景文件或删过相机时兜底)。
+                //    注意: load 末尾已恢复句柄, 这里只补缺失的。
+                m_render_scene->ensureSceneEntities();
+
+                m_selected_entity = entt::null;
+                m_scene_status    = std::string("Loaded: ") + m_scene_path;
+            }
+        }
+
+        // ---- 动态加载外部模型 ----
+        ImGui::SeparatorText("Load Model (glTF / glb)");
+        ImGui::SetNextItemWidth(-120.0f);
+        ImGui::InputText("##model_path", m_model_path, IM_ARRAYSIZE(m_model_path));
+        ImGui::SameLine();
+        if (ImGui::Button("Load Model")) {
+            loadModel(m_model_path);
+        }
+        ImGui::TextDisabled("  输入 glTF/glb 路径后点击 Load Model, 场景会追加该模型");
+
+        if (!m_scene_status.empty()) {
+            ImGui::TextDisabled("%s", m_scene_status.c_str());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 添加实体菜单
+    //
+    // 从场景已有的网格/材质中挑选, 新实体共享同一份顶点/索引缓冲,
+    // 只增加一个 draw call, 不占额外显存。
+    // -------------------------------------------------------------------------
+    void UIPass::buildAddEntityMenu() {
+        if (!m_render_scene) {
+            return;
+        }
+
+        auto& registry = m_render_scene->registry();
+
+        ImGui::SameLine();
+
+        if (ImGui::Button("Add")) {
+            ImGui::OpenPopup("add_entity_menu");
+        }
+
+        if (ImGui::BeginPopup("add_entity_menu")) {
+            // ---- 场景实体 (相机 / 灯光) ----
+            ImGui::TextDisabled("Scene entities:");
+
+            if (m_render_scene->cameraEntity() == entt::null) {
+                if (ImGui::Selectable("Camera")) {
+                    m_render_scene->ensureSceneEntities();
+                    m_scene_status = "Added camera";
+                }
+            } else {
+                ImGui::TextDisabled("Camera (exists)");
+            }
+
+            if (m_render_scene->directionalLightEntity() == entt::null) {
+                if (ImGui::Selectable("Directional light")) {
+                    m_render_scene->ensureSceneEntities();
+                    m_scene_status = "Added directional light";
+                }
+            } else {
+                ImGui::TextDisabled("Directional light (exists)");
+            }
+
+            if (m_render_scene->pointLightEntity() == entt::null) {
+                if (ImGui::Selectable("Point light")) {
+                    m_render_scene->ensureSceneEntities();
+                    m_scene_status = "Added point light";
+                }
+            } else {
+                ImGui::TextDisabled("Point light (exists)");
+            }
+
+            if (m_render_scene->ambientLightEntity() == entt::null) {
+                if (ImGui::Selectable("Ambient light")) {
+                    m_render_scene->ensureSceneEntities();
+                    m_scene_status = "Added ambient light";
+                }
+            } else {
+                ImGui::TextDisabled("Ambient light (exists)");
+            }
+
+            ImGui::Separator();
+
+            // ---- 内置图元 ----
+            ImGui::TextDisabled("Add primitive:");
+
+            struct PrimitiveEntry {
+                GeometryType type;
+                const char*  label;
+            };
+
+            const PrimitiveEntry primitives[] = {
+                {GeometryType::Box, "Cube"},
+                {GeometryType::Sphere, "Sphere"},
+                {GeometryType::Plane, "Plane"},
+                {GeometryType::Cylinder, "Cylinder"},
+                {GeometryType::Capsule, "Capsule"},
+            };
+
+            for (const PrimitiveEntry& entry : primitives) {
+                if (ImGui::Selectable(entry.label)) {
+                    addPrimitiveEntity(entry.type);
+                }
+            }
+
+            ImGui::Separator();
+
+            // ---- 复制已有网格 ----
+            ImGui::TextDisabled("Duplicate an existing mesh:");
+
+            auto view = registry.view<NameComponent, MeshComponent>();
+            int  index = 0;
+
+            for (auto [entity, name, mesh] : view.each()) {
+                (void)mesh;
+
+                ImGui::PushID(index++);
+                if (ImGui::Selectable(name.name.c_str())) {
+                    const entt::entity created = m_render_scene->duplicateEntity(entity);
+                    if (created != entt::null) {
+                        m_selected_entity = created;
+                        m_scene_status    = "Duplicated: " + name.name;
+                    }
+                }
+                ImGui::PopID();
+            }
+
+            ImGui::Separator();
+
+            if (ImGui::Selectable("Empty entity")) {
+                const entt::entity created = m_render_scene->createEntity("NewEntity");
+                m_selected_entity = created;
+                m_scene_status    = "Created empty entity";
+            }
+
+            // 反射测试实体: 挂上 ReflectionTestComponent,
+            // 用于直观验证 ImGui 控件是反射自动生成的
+            if (ImGui::Selectable("Reflection Test (反射测试)")) {
+                const entt::entity created = m_render_scene->createEntity("ReflectionTest");
+                m_render_scene->registry().emplace<ReflectionTestComponent>(created);
+                m_selected_entity = created;
+                m_scene_status    = "Created reflection test entity";
+            }
+
+            ImGui::EndPopup();
+        }
+
+        // 删除 / 复制当前选中
+        const bool has_selection =
+            m_selected_entity != entt::null && registry.valid(m_selected_entity);
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!has_selection);
+        if (ImGui::Button("Duplicate")) {
+            const entt::entity created = m_render_scene->duplicateEntity(m_selected_entity);
+            if (created != entt::null) {
+                m_selected_entity = created;
+                m_scene_status    = "Duplicated selection";
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Remove")) {
+            m_render_scene->removeEntity(m_selected_entity);
+            m_selected_entity = entt::null;
+            m_scene_status    = "Removed entity";
+        }
+        ImGui::EndDisabled();
+    }
+
+    // -------------------------------------------------------------------------
+    // 添加内置图元实体
+    //
+    // 流程: 生成网格 -> 追加到 GPU 缓冲 -> 创建材质 -> 创建实体
+    // -------------------------------------------------------------------------
+    void UIPass::loadModel(const std::string& path) {
+        if (!m_render_scene || !m_render_resource) {
+            m_scene_status = "Cannot load model: resource not bound";
+            return;
+        }
+
+        auto asset_manager = g_runtime_global_context.m_resource_manager;
+        if (!asset_manager) {
+            m_scene_status = "Cannot load model: AssetManager unavailable";
+            return;
+        }
+
+        // 1. 通过 AssetManager 加载 glTF (支持 .casset 缓存)
+        std::string error;
+        auto scene_data = asset_manager->loadSync(path, &error);
+        if (!scene_data) {
+            m_scene_status = "Load model failed: " + error;
+            LOG_ERROR("UIPass::loadModel: {}", error);
+            return;
+        }
+
+        // 2. 追加顶点/索引到 GPU, 每个 submesh 创建材质
+        if (scene_data->meshes.empty()) {
+            m_scene_status = "Load model failed: scene has no meshes (可能缓存被掏空)";
+            LOG_ERROR("UIPass::loadModel: scene has no meshes: {}", path);
+            return;
+        }
+
+        std::vector<RenderResource::AppendedSubMesh> submeshes;
+        if (!m_render_resource->appendScene(*scene_data, submeshes)) {
+            m_scene_status = "Load model failed: cannot append to GPU";
+            return;
+        }
+
+        // 3. 一个 StaticMesh = 一个实体, 所有 submesh 作为 SubMeshComponent 的 entries
+        const std::string model_name = std::filesystem::path(path).stem().string();
+        const entt::entity entity = m_render_scene->createEntity(model_name);
+        auto& registry = m_render_scene->registry();
+
+        // StaticMesh 资源身份 / 重建配方 (整个模型一个)
+        StaticMeshComponent static_mesh;
+        static_mesh.source        = GeometrySource::Model;
+        static_mesh.source_path   = path;
+        static_mesh.submesh_index = -1;  // 全部 submesh
+        registry.emplace<StaticMeshComponent>(entity, static_mesh);
+
+        // SubMesh entries: 每个 entry 对应一个 draw call
+        SubMeshComponent submesh_comp;
+        for (const auto& sub : submeshes) {
+            SubMeshEntry entry;
+            entry.index_start    = sub.index_start;
+            entry.index_count    = sub.index_count;
+            entry.material_index = sub.material_index;
+            entry.base_color_texture         = sub.base_color_texture;
+            entry.metallic_roughness_texture = sub.metallic_roughness_texture;
+            entry.normal_texture             = sub.normal_texture;
+            entry.occlusion_texture          = sub.occlusion_texture;
+            entry.emissive_texture           = sub.emissive_texture;
+            submesh_comp.entries.push_back(entry);
+        }
+        registry.emplace<SubMeshComponent>(entity, submesh_comp);
+
+        // 贴图引用 (取第一个 submesh 的, 供反射 UI 显示)
+        if (!submeshes.empty()) {
+            const auto& first = submeshes.front();
+            TextureRefComponent tex_ref;
+            tex_ref.base_color_index         = first.base_color_texture;
+            tex_ref.metallic_roughness_index = first.metallic_roughness_texture;
+            tex_ref.normal_index             = first.normal_texture;
+            tex_ref.occlusion_index          = first.occlusion_texture;
+            tex_ref.emissive_index           = first.emissive_texture;
+            registry.emplace<TextureRefComponent>(entity, tex_ref);
+
+            m_render_scene->attachMaterial(entity, first.material_index, first.base_color,
+                                           0.0f, 0.5f);
+        }
+
+        const int created = static_cast<int>(submeshes.size());
+
+        if (created > 0) {
+            m_selected_entity = entt::null;
+        }
+        m_scene_status = "Loaded model: " + std::to_string(created) + " submeshes from " + path;
+        LOG_INFO("UIPass::loadModel: {} submeshes loaded from {}", created, path);
+    }
+
+    void UIPass::addPrimitiveEntity(GeometryType type) {
+        if (!m_render_scene || !m_render_resource) {
+            m_scene_status = "Cannot add primitive: resource not bound";
+            return;
+        }
+
+        // 1. 按类型准备几何与默认颜色
+        Geometry    geometry;
+        glm::vec4   base_color(0.8f, 0.8f, 0.82f, 1.0f);
+        std::string name;
+
+        switch (type) {
+            case GeometryType::Box:
+                geometry   = Geometry::makeBox(glm::vec3(0.5f));
+                base_color = glm::vec4(0.85f, 0.55f, 0.35f, 1.0f);  // 橙
+                name       = "Cube";
+                break;
+
+            case GeometryType::Sphere:
+                geometry   = Geometry::makeSphere(0.5f);
+                base_color = glm::vec4(0.45f, 0.70f, 0.90f, 1.0f);  // 蓝
+                name       = "Sphere";
+                break;
+
+            case GeometryType::Plane:
+                geometry   = Geometry::makePlane(1.0f);
+                base_color = glm::vec4(0.55f, 0.60f, 0.55f, 1.0f);  // 灰绿
+                name       = "Plane";
+                break;
+
+            case GeometryType::Cylinder:
+                geometry   = Geometry::makeCylinder(0.4f, 0.5f);
+                base_color = glm::vec4(0.75f, 0.75f, 0.45f, 1.0f);  // 黄
+                name       = "Cylinder";
+                break;
+
+            case GeometryType::Capsule:
+                geometry   = Geometry::makeCapsule(0.3f, 0.5f);
+                base_color = glm::vec4(0.70f, 0.50f, 0.80f, 1.0f);  // 紫
+                name       = "Capsule";
+                break;
+        }
+
+        // 2. 追加到 GPU
+        uint32_t index_start    = 0;
+        uint32_t index_count    = 0;
+        int32_t  material_index = -1;
+
+        if (!m_render_resource->appendPrimitive(geometry, base_color, index_start, index_count,
+                                                material_index)) {
+            m_scene_status = "Failed to append primitive";
+            LOG_ERROR("UIPass::addPrimitiveEntity: appendPrimitive failed");
+            return;
+        }
+
+        // 3. 创建实体
+        const entt::entity entity = m_render_scene->createEntity(name);
+
+        m_render_scene->assignMesh(entity, index_start, index_count, -1, material_index);
+        m_render_scene->attachMaterial(entity, material_index, base_color, 0.0f, 0.55f);
+
+        // 3b. 记录几何来源配方 (Load 时据此重新生成)
+        StaticMeshComponent recipe;
+        recipe.source                  = GeometrySource::Primitive;
+        recipe.primitive_type          = static_cast<uint32_t>(type);
+        recipe.primitive_half_extents  = geometry.half_extents;
+        recipe.primitive_radius        = geometry.radius;
+        recipe.primitive_half_height   = geometry.half_height;
+        recipe.base_color              = base_color;
+        m_render_scene->registry().emplace<StaticMeshComponent>(entity, recipe);
+
+        // 平面默认贴地, 其它图元稍微抬高避免与地面穿插
+        if (auto* transform = m_render_scene->registry().try_get<TransformComponent>(entity)) {
+            transform->use_source_matrix = false;
+            transform->position = (type == GeometryType::Plane)
+                                      ? glm::vec3(0.0f, -0.5f, 0.0f)
+                                      : glm::vec3(0.0f, 0.5f, 0.0f);
+        }
+
+        m_selected_entity = entity;
+        m_scene_status    = "Added " + name;
+    }
+
+    void UIPass::buildEntityComponents(entt::entity entity) {
+        if (!m_render_scene) {
+            return;
+        }
+
+        auto& registry = m_render_scene->registry();
+
+        // 每个实体的折叠状态独立
+        ImGui::PushID(static_cast<int>(static_cast<uint32_t>(entity)));
+
+        // ---- 反射驱动: 自动遍历所有已注册组件的字段 ----
+        // 组件类型已在 precompile.json 登记并由 meta_parser 生成反射代码。
+        // 添加新组件字段时, 只要重新生成, ImGui 会自动显示, 无需改这里。
+        drawReflectiveComponent(registry, entity, "NameComponent", true);
+        drawReflectiveComponent(registry, entity, "TransformComponent", true);
+        drawReflectiveComponent(registry, entity, "CameraComponent", true);
+        drawReflectiveComponent(registry, entity, "LightComponent", true);
+        drawReflectiveComponent(registry, entity, "AmbientLightComponent", false);
+        drawReflectiveComponent(registry, entity, "StaticMeshComponent", false);
+        drawReflectiveComponent(registry, entity, "TextureRefComponent", false);
+        drawReflectiveComponent(registry, entity, "PBRMaterialComponent", false);
+        drawReflectiveComponent(registry, entity, "VisibilityComponent", true);
+        // 反射 UI 可视化验证: 此组件的字段完全由反射驱动显示, 无手写控件
+        drawReflectiveComponent(registry, entity, "ReflectionTestComponent", true);
+
+        // ---- 纹理槽 (可换贴图) ----
+        buildTextureSlots(entity);
+
+        // ---- 非反射组件 (只读引用, 手写) ----
+        if (auto* mesh = registry.try_get<MeshComponent>(entity)) {
+            if (ImGui::CollapsingHeader("MeshComponent")) {
+                ImGui::Text("index range: %u .. %u  (%u indices)",
+                            mesh->index_start, mesh->index_start + mesh->index_count,
+                            mesh->index_count);
+                ImGui::Text("triangle count: %u", mesh->index_count / 3);
+            }
+        }
+
+        if (auto* material = registry.try_get<MaterialComponent>(entity)) {
+            if (ImGui::CollapsingHeader("MaterialComponent")) {
+                ImGui::Text("material index: %d", material->material_index);
+                const bool transparent = registry.all_of<TransparentTag>(entity);
+                ImGui::Text("pass: %s", transparent ? "forward (transparent)" : "deferred (opaque)");
+            }
+        }
+
+        ImGui::TextDisabled("entity id: %u", static_cast<uint32_t>(entity));
+        ImGui::PopID();
+    }
+
+    void UIPass::buildTextureSlots(entt::entity entity) {
+        auto& registry = m_render_scene->registry();
+
+        const auto* material = registry.try_get<MaterialComponent>(entity);
+        if (!material || material->material_index < 0) {
+            return;
+        }
+
+        if (!ImGui::CollapsingHeader("Texture Slots (换纹理)")) {
+            return;
+        }
+
+        // 确保组件的存在 (首次打开时为实体创建)
+        if (!registry.all_of<TextureSlotComponent>(entity)) {
+            registry.emplace<TextureSlotComponent>(entity);
+        }
+        auto& slots = registry.get<TextureSlotComponent>(entity);
+
+        ImGui::TextDisabled("material index: %d", material->material_index);
+        ImGui::TextDisabled("  修改后点 Load 生效 (首次会自动创建该实体的专属材质)");
+
+        // 槽位定义: 名称 + 组件字段指针
+        struct SlotDef {
+            const char*      label;
+            std::string*     path;
+            uint32_t         index;   // 与 shader / material 的槽位序号
+        };
+        SlotDef defs[] = {
+            {"Base Color",        &slots.base_color_path,         0},
+            {"Metallic-Roughness", &slots.metallic_roughness_path, 1},
+            {"Normal",            &slots.normal_path,             2},
+            {"Occlusion",         &slots.occlusion_path,          3},
+            {"Emissive",          &slots.emissive_path,           4},
+        };
+
+        static char buffers[5][256] = {};
+
+        for (int i = 0; i < 5; ++i) {
+            SlotDef& def = defs[i];
+
+            // 路径变化时同步到输入缓冲
+            if (std::strncmp(buffers[i], def.path->c_str(), sizeof(buffers[i]) - 1) != 0) {
+                std::snprintf(buffers[i], sizeof(buffers[i]), "%s", def.path->c_str());
+            }
+
+            ImGui::PushID(i);
+            ImGui::Text("%s", def.label);
+            ImGui::SetNextItemWidth(-150.0f);
+            if (ImGui::InputText("##path", buffers[i], IM_ARRAYSIZE(buffers[i]))) {
+                *def.path = buffers[i];
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Load")) {
+                // 独立材质 + 换绑贴图。
+                // 模型实体可能有多个 submesh (各自材质), 需要全部换。
+                const int32_t mat_index = m_render_resource->ensureEntityMaterial(entity);
+
+                bool any_ok = false;
+                if (mat_index >= 0) {
+                    any_ok = m_render_resource->setMaterialTexture(mat_index, def.index,
+                                                                      *def.path);
+                }
+
+                // 模型实体: 把同一贴图应用到所有 submesh 的材质
+                if (auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
+                    for (auto& entry : submesh->entries) {
+                        if (entry.material_index >= 0 && entry.material_index != mat_index) {
+                            if (m_render_resource->setMaterialTexture(entry.material_index,
+                                                                      def.index, *def.path)) {
+                                any_ok = true;
+                            }
+                        }
+                    }
+                }
+
+                if (any_ok) {
+                    m_scene_status = std::string("Texture ") + def.label + " -> " + *def.path;
+                } else {
+                    m_scene_status = std::string("Texture load failed: ") + *def.path;
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear")) {
+                *def.path = "";
+                std::snprintf(buffers[i], sizeof(buffers[i]), "%s", "");
+                const auto* m2 = registry.try_get<MaterialComponent>(entity);
+                if (m2 && m2->material_index >= 0) {
+                    m_render_resource->setMaterialTexture(m2->material_index, def.index, "");
+                }
+            }
+            ImGui::PopID();
+        }
+    }
+
+    void UIPass::drawReflectiveComponent(entt::registry& registry, entt::entity entity,
+                                         const char* component_type, bool default_open) {
+        // 用组件名 -> 指针的映射找到实例, 再交给反射系统渲染字段
+        if (std::strcmp(component_type, "NameComponent") == 0) {
+            if (auto* p = registry.try_get<NameComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "TransformComponent") == 0) {
+            if (auto* p = registry.try_get<TransformComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "CameraComponent") == 0) {
+            if (auto* p = registry.try_get<CameraComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "LightComponent") == 0) {
+            if (auto* p = registry.try_get<LightComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "AmbientLightComponent") == 0) {
+            if (auto* p = registry.try_get<AmbientLightComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "PBRMaterialComponent") == 0) {
+            if (auto* p = registry.try_get<PBRMaterialComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "VisibilityComponent") == 0) {
+            if (auto* p = registry.try_get<VisibilityComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "StaticMeshComponent") == 0) {
+            if (auto* p = registry.try_get<StaticMeshComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "TextureRefComponent") == 0) {
+            if (auto* p = registry.try_get<TextureRefComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "ReflectionTestComponent") == 0) {
+            if (auto* p = registry.try_get<ReflectionTestComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        }
+    }
+
+    void UIPass::beginFrame() {
+        if (!m_imgui_initialized) {
+            return;
+        }
+
+        ImGui_ImplGlfw_NewFrame();
+        ImGui_ImplVulkan_NewFrame();
+        ImGui::NewFrame();
+
+        // 注意: 不在这里 buildUI()。UI 内容在 draw() 中构建,
+        // 但 NewFrame 必须提前, 这样 InputSystem::update() 读到的
+        // WantCaptureKeyboard/Mouse 才是当前帧的正确值。
+    }
+
+    void UIPass::draw(uint32_t current_swapchain_image_index, const UIRenderStats& stats,
+                      UIRenderSettings& settings) {
+        if (current_swapchain_image_index >= m_swap_chain_framebuffers.size()) {
+            LOG_ERROR("invalid swapchain image index: {}", current_swapchain_image_index);
+            return;
+        }
+
+        ImDrawData* draw_data = nullptr;
+
+        if (m_imgui_initialized) {
+            // NewFrame 已在 beginFrame() 中完成, 这里只构建 UI 并渲染
+            buildUI(stats, settings);
+
+            ImGui::Render();
+            draw_data = ImGui::GetDrawData();
+        }
+
+        vk::CommandBuffer command_buffer = m_rhi->getCurrentCommandBuffer();
+        const auto&       swapchain_info = m_rhi->getSwapchainInfo();
+
+        // 即使 ImGui 没有初始化, 也要执行这个 render pass:
+        // 需要把 swapchain image 从 ColorAttachmentOptimal 转到 PresentSrcKHR。
+        vk::RenderPassBeginInfo render_pass_begin_info{};
+        render_pass_begin_info.renderPass  = m_framebuffer.render_pass;
+        render_pass_begin_info.framebuffer = m_swap_chain_framebuffers[current_swapchain_image_index];
+        render_pass_begin_info.renderArea  = vk::Rect2D(vk::Offset2D(0, 0), swapchain_info.extent);
+        render_pass_begin_info.clearValueCount = 0;
+        render_pass_begin_info.pClearValues    = nullptr;
+
+        m_rhi->cmdBeginRenderPass(command_buffer, render_pass_begin_info);
+
+        const vk::Viewport viewport(0.0f, 0.0f, static_cast<float>(swapchain_info.extent.width),
+                                    static_cast<float>(swapchain_info.extent.height), 0.0f, 1.0f);
+        const vk::Rect2D   scissor(vk::Offset2D(0, 0), swapchain_info.extent);
+        m_rhi->cmdSetViewport(command_buffer, viewport);
+        m_rhi->cmdSetScissor(command_buffer, scissor);
+
+        if (m_imgui_initialized && draw_data != nullptr && draw_data->CmdListsCount > 0) {
+            ImGui_ImplVulkan_RenderDrawData(draw_data, static_cast<VkCommandBuffer>(command_buffer));
+        }
+
+        command_buffer.endRenderPass();
+    }
+
+}  // namespace Coconut
+
+
+
+
+
+
+
+

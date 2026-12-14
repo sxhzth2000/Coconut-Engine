@@ -1,0 +1,41 @@
+#pragma once
+{{#include_headfiles}}
+#include "{{headfile_name}}"
+{{/include_headfiles}}
+namespace Coconut{
+    {{#class_defines}}
+    template<>
+    Json Serializer::write(const {{class_name}}& instance){
+        Json ret_context = Json::object();
+        {{#class_base_class_defines}}auto&&  json_context_{{class_base_class_index}} = Serializer::write(*({{class_base_class_name}}*)&instance);
+        assert(json_context_{{class_base_class_index}}.is_object());
+        // 合并基类的字段
+        for (auto it = json_context_{{class_base_class_index}}.begin(); it != json_context_{{class_base_class_index}}.end(); ++it) {
+            ret_context[it.key()] = it.value();
+        }{{/class_base_class_defines}}
+        {{#class_field_defines}}{{#class_field_is_vector}}Json {{class_field_name}}_json = Json::array();
+        for (auto& item : instance.{{class_field_name}}){
+            {{class_field_name}}_json.push_back(Serializer::write(item));
+        }
+        ret_context["{{class_field_display_name}}"] = {{class_field_name}}_json;{{/class_field_is_vector}}
+        {{^class_field_is_vector}}ret_context["{{class_field_display_name}}"] = Serializer::write(instance.{{class_field_name}});{{/class_field_is_vector}}
+        {{/class_field_defines}}
+        return ret_context;
+    }
+    template<>
+    {{class_name}}& Serializer::read(const Json& json_context, {{class_name}}& instance){
+        assert(json_context.is_object());
+        {{#class_base_class_defines}}Serializer::read(json_context,*({{class_base_class_name}}*)&instance);{{/class_base_class_defines}}
+        {{#class_field_defines}}
+        if(!json_context["{{class_field_display_name}}"].is_null()){
+            {{#class_field_is_vector}}assert(json_context["{{class_field_display_name}}"].is_array());
+            const auto& array_{{class_field_name}} = json_context["{{class_field_display_name}}"];
+            instance.{{class_field_name}}.resize(array_{{class_field_name}}.size());
+            for (size_t index=0; index < array_{{class_field_name}}.size();++index){
+                Serializer::read(array_{{class_field_name}}[index], instance.{{class_field_name}}[index]);
+            }{{/class_field_is_vector}}{{^class_field_is_vector}}Serializer::read(json_context["{{class_field_display_name}}"], instance.{{class_field_name}});{{/class_field_is_vector}}
+        }{{/class_field_defines}}
+        return instance;
+    }{{/class_defines}}
+
+}

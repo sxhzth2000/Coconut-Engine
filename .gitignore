@@ -1,0 +1,130 @@
+# =============================================================================
+# CoconutEngine .gitignore
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 构建产物
+# -----------------------------------------------------------------------------
+build/
+build-*/
+cmake-build-*/
+cmake-build-*/
+out/
+install/
+_build/
+
+# CMake 生成
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+cmake_install.cmake
+compile_commands.json
+Makefile
+*.cmake
+!CMakeLists.txt
+
+# -----------------------------------------------------------------------------
+# 编译 / 链接中间产物
+# -----------------------------------------------------------------------------
+*.o
+*.obj
+*.lo
+*.slo
+*.a
+*.lib
+*.exp
+*.ilk
+*.pdb
+*.idb
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.dSYM/
+*.su
+
+# --- libclang 预编译二进制 (反射工具依赖, 但不入库) ---------------------------
+# engine/src/meta_parser/3rd_party/LLVM 下的 libclang 共约 238MB:
+#   bin/Linux/libclang.so.12   95MB
+#   bin/macOS/libclang.dylib   84MB
+#   bin/x64/libclang.dll       58MB
+#
+# clone 后若要构建 CoconutMetaParser (生成反射代码), 需要单独下载 LLVM/Clang
+# 预编译包 (LLVM 14+), 按下述结构放置:
+#   engine/src/meta_parser/3rd_party/LLVM/
+#     include/clang-c/*.h
+#     lib/x64/libclang.lib          (Windows, 或其他平台对应静态库)
+#     bin/x64/libclang.dll          (Windows 运行时 DLL)
+#
+# 仅改组件字段才需要重新生成反射; 仓库中已提交的 _generated/ 可直接使用。
+engine/src/meta_parser/3rd_party/LLVM/bin/
+engine/src/meta_parser/3rd_party/LLVM/lib/
+engine/src/meta_parser/3rd_party/LLVM/include/
+
+# 反射代码临时生成器（本地构建，不入库）
+.parser_build/
+parser_header.h
+
+# -----------------------------------------------------------------------------
+# IDE / 编辑器
+# -----------------------------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.clion/
+.cache/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# -----------------------------------------------------------------------------
+# 工具临时文件
+# -----------------------------------------------------------------------------
+# meta_parser (libclang) 运行日志
+clangLog.txt
+*.log
+
+# Windows 误产生的 NUL 重定向文件
+NUL
+NUL.obj
+nul
+
+# -----------------------------------------------------------------------------
+# 资源缓存 / 生成物
+# -----------------------------------------------------------------------------
+# .casset: 由 glTF 导入生成的二进制缓存 (首次加载会自动重建, 不必入库)
+*.casset
+
+# shader 编译产物 (由 glslc 从 glsl/ 生成, CMake 构建时重编)
+# 保留仓库中已有的 .spv 以便无 glslc 环境也能跑 —— 如需纯源码管理可启用下行
+# engine/shaders/*.spv
+
+# 场景文件的本地保存
+# assert/scene.cscene
+
+# -----------------------------------------------------------------------------
+# 第三方库中的非源码内容 (体积大且构建不需要)
+# -----------------------------------------------------------------------------
+# 文档图片 / GIF (ImGuizmo、imgui 的示例图)
+engine/3rdparty/*/images/
+engine/3rdparty/*/docs/*.png
+engine/3rdparty/*/docs/*.gif
+engine/3rdparty/*/examples/
+
+# -----------------------------------------------------------------------------
+# 临时 / 测试
+# -----------------------------------------------------------------------------
+tmp/
+temp/
+.cc_check/
+*.tmp
+*.bak
+*.orig
+*.rej
+*.patch.tmp
+test_output/
