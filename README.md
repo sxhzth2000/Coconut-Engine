@@ -5,10 +5,11 @@
 ## 功能
 
 - **延迟渲染**：单 render pass 三 subpass（G-Buffer → 延迟光照 → 前向透明），支持 PBR 材质
-- **IBL 环境光照**：EXR/HDR 环境贴图（tinyexr 解码），间接漫反射 + 镜面反射，equirect 采样
+- **IBL 环境光照**：EXR/HDR 环境贴图（OpenEXR 解码），间接漫反射 + 镜面反射，equirect 采样
 - **ECS 场景**：基于 EnTT，实体/组件/系统分离，运行时增删实体即时生效
 - **运行时场景编辑**：ImGui 停靠界面（布局持久化到 `imgui.ini`），实体列表、组件检查器、几何/材质/灯光编辑
 - **可换纹理**：材质面板内直接指定 5 个 PBR 贴图槽位（base color / MR / normal / occlusion / emissive），自动创建专属材质避免影响其他实体
+- **文件拖放 & 浏览**：拖文件进窗口自动按类型分流（模型 / EXR / 场景 / 贴图）；各处路径输入框带 `...` 按钮调用系统文件对话框
 - **场景持久化**：`.cscene`（JSON）存组件与几何来源配方，`.casset`（二进制）存网格/贴图，保存/加载/重启恢复
 - **资源系统**：glTF/glb 导入、运行时缓存、内置图元（Cube/Sphere/Plane/Cylinder/Capsule）
 - **反射系统**：基于 libclang 的代码生成，组件字段自动映射到 ImGui 控件与 JSON 序列化
@@ -34,7 +35,7 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 
 ### 环境光照（IBL）
 
-- **EXR/HDR 解码**：tinyexr（`LoadEXR`）读取 equirectangular EXR，支持 PIZ 等压缩
+- **EXR/HDR 解码**：OpenEXR（`OpenEXR::OpenEXR`）读取 equirectangular EXR，支持全部压缩（含 DWAA/DWAB）
 - **HDR 纹理上传**：float RGBA → `R16G16B16A16_SFLOAT`，线性空间保留高动态范围- **shader 采样**：
   - 间接漫反射 = `albedo × sampleEnv(N)`（沿法线采样，近似 irradiance）
   - 间接镜面 = `sampleEnv(mix(R, N, roughness²)) × envBRDFApprox(...)`
@@ -48,11 +49,16 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 - 背景（`depth >= 1.0`）直接采样环境贴图作为天空，便于验证 IBL 绑定是否生效
 - 启动时自动加载 `assert/grasslands_sunset_1k.exr`；UI 可改路径、调强度
 
-> tinyexr 以**源码**放在 `engine/3rdparty/tinyexr`（`tinyexr.h` + `exr_reader.hh` +
-> `streamreader.hh`），由 `render_resource.cpp` 定义 `TINYEXR_IMPLEMENTATION` 编译。
-> 不使用 vcpkg 的预编译 `tinyexr.lib`：它用更新的 MSVC STL 编译，会引用本工具集
-> 不存在的符号（`__std_search_1` 等）导致 LNK2019，且 vcpkg 的 include 缺
-> `exr_reader.hh`。压缩后端走 `TINYEXR_USE_STB_ZLIB=1`，复用项目已有的 stb 实现。
+> EXR 解码使用 vcpkg 的 **OpenEXR**（`find_package(OpenEXR CONFIG REQUIRED)`，
+> 链接 `OpenEXR::OpenEXR`，依赖 `Imath`）。选它是因为要读的 EXR 用了
+> **DWAA 压缩**（compression=8），tinyexr 明确标注 DWAA/DWAB "Not yet supported"，
+> 无法解码；OpenEXR 官方库支持全部压缩方式。
+> 解码结果统一为 RGBA float，非法线/粗糙度等线性贴图转 8-bit 上传。
+
+**vcpkg 依赖**（需手动安装到 vcpkg）：`vulkan`、`spdlog`、`glfw3`、`openexr`。
+其余第三方（imgui-docking、ImGuizmo、entt、nlohmann/json、VulkanMemoryAllocator）
+已 vendored 在 `engine/3rdparty/`，无需额外安装。
+构建时 vcpkg 的 applocal 会自动把 OpenEXR 的 DLL 复制到可执行文件旁。
 
 ### ECS
 
@@ -82,6 +88,23 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 - `setupDefaultLayout()`：仅在 `imgui.ini` 不存在时（首次运行）用 `DockBuilder`
   建立默认布局（左主面板 / 右场景 / 下资源），之后由 ini 接管
 - `DockBuilder` 作用于 `viewport->ID`，与 `DockSpaceOverViewport()` 保持一致
+
+### 文件拖放与打开
+
+**拖放**（`WindowSystem::dropCallback` → `UIPass::handleDroppedFiles`）：
+
+| 拖入类型 | 行为 |
+|---|---|
+| `.gltf` / `.glb` | 加载模型并追加实体（走配方流程，可序列化） |
+| `.exr` / `.hdr` | 换环境贴图（IBL） |
+| `.cscene` | 加载场景（开头处执行，clear registry 安全） |
+| `.png/.jpg/.tga/.bmp` | 换到选中实体的 Base Color 槽并立即生效 |
+
+拖入的绝对路径会先经 `toProjectRelative()` 转成相对工程根路径，便于场景序列化携带。
+
+**打开文件**：ImGui 核心库不含文件对话框，改用系统原生实现
+（`runtime/core/base/file_dialog.cpp`，Win32 `GetOpenFileNameW`，零第三方依赖）。
+场景 / 模型 / 环境贴图 / 5 个纹理槽的路径输入框旁都有 `...` 浏览按钮。
 
 ### 资源
 
@@ -128,7 +151,7 @@ CoconutEngine/
 ├── generate_reflection.bat     # 重新生成反射代码
 ├── README.md
 ├── engine/
-│   ├── 3rdparty/               # imgui-docking / ImGuizmo / entt / json / spdlog / glm
+│   ├── 3rdparty/               # imgui-docking / ImGuizmo / entt / json (源码)
 │   ├── assert/                 # glTF 模型 / 贴图 / .casset / .cscene
 │   ├── shaders/                # GLSL 源码 + 编译后的 SPIR-V
 │   └── src/

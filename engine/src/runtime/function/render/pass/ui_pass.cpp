@@ -16,6 +16,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include "runtime/core/base/macro.h"
+#include "runtime/core/base/file_dialog.h"
 #include "runtime/core/meta/reflection_imgui.h"
 #include "runtime/function/render/render_scene.h"
 #include "runtime/function/global/global_context.h"
@@ -315,8 +316,135 @@ namespace Coconut {
         m_imgui_initialized = false;
     }
 
-    void UIPass::setupDefaultLayout() {
-        // 只在首次运行 (imgui.ini 不存在) 时建立默认布局。
+    std::string UIPass::toProjectRelative(const std::string& absolute_path) const {
+        namespace fs = std::filesystem;
+
+        if (absolute_path.empty()) {
+            return absolute_path;
+        }
+
+        fs::path p(absolute_path);
+        if (!p.is_absolute()) {
+            return absolute_path;
+        }
+
+        std::error_code ec;
+        const fs::path cwd = fs::current_path(ec);
+
+        // 优先转成相对当前工作目录 (构建目录), 场景/资源都用相对路径
+        const fs::path rel_cwd = fs::relative(p, cwd, ec);
+        if (!ec && !rel_cwd.empty() && rel_cwd.string().rfind("..", 0) != 0) {
+            return rel_cwd.generic_string();
+        }
+
+        // 回退: 相对 "engine/assert" 的祖先目录, 即向上找 assert 的位置
+        for (fs::path dir = cwd; !dir.empty(); dir = dir.parent_path()) {
+            const fs::path assert_dir = dir / "assert";
+            if (fs::exists(assert_dir, ec)) {
+                const fs::path rel = fs::relative(p, dir, ec);
+                if (!ec && rel.string().rfind("..", 0) != 0) {
+                    return rel.generic_string();
+                }
+                break;
+            }
+            if (!dir.has_parent_path()) {
+                break;
+            }
+        }
+
+        // 无法相对化: 原样返回绝对路径 (也能用, 只是不便携带)
+        return p.generic_string();
+    }
+
+    std::string UIPass::toLowerExtension(const std::string& path) const {
+        const size_t dot = path.find_last_of('.');
+        if (dot == std::string::npos) {
+            return std::string{};
+        }
+        std::string ext = path.substr(dot);
+        for (char& c : ext) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return ext;
+    }
+
+    void UIPass::handleDroppedFiles() {
+        if (!m_render_scene || !m_render_resource) {
+            return;
+        }
+
+        auto window_system = g_runtime_global_context.m_window_system;
+        if (!window_system) {
+            return;
+        }
+
+        const std::vector<std::string> dropped = window_system->consumeDroppedFiles();
+        for (const std::string& raw : dropped) {
+            if (raw.empty()) {
+                continue;
+            }
+
+            const std::string path = toProjectRelative(raw);
+            const std::string ext  = toLowerExtension(path);
+
+            // ---- 按扩展名分流 ----
+            if (ext == ".gltf" || ext == ".glb") {
+                // 模型: 加载并追加到场景
+                loadModel(path);
+                LOG_INFO("drop: loaded model '{}'", path);
+            } else if (ext == ".exr" || ext == ".hdr") {
+                // HDR 环境贴图
+                if (m_render_resource->loadEnvironmentMap(path)) {
+                    std::snprintf(m_env_map_path, sizeof(m_env_map_path), "%s", path.c_str());
+                    m_scene_status = "Env map: " + path;
+                }
+                LOG_INFO("drop: env map '{}'", path);
+            } else if (ext == ".cscene") {
+                // 场景: 覆盖路径并加载。
+                // 注意: buildUI 开头调用本函数, 此时尚未开始遍历实体, clear registry 安全。
+                std::snprintf(m_scene_path, sizeof(m_scene_path), "%s", path.c_str());
+                std::string error;
+                if (SceneSerializer::load(path, *m_render_scene, nullptr, &error)) {
+                    m_render_resource->requestGeometryRebuild();
+                    m_render_scene->ensureSceneEntities();
+                    m_selected_entity = entt::null;
+                    m_scene_status = "Loaded (drop): " + path;
+                } else {
+                    m_scene_status = "Load failed (drop): " + error;
+                }
+                LOG_INFO("drop: scene '{}' loaded={}", path, error.empty());
+            } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
+                       ext == ".tga" || ext == ".bmp") {
+                // 图片: 若当前选中实体有材质, 换到它的 Base Color 槽并立即生效
+                if (m_selected_entity != entt::null) {
+                    auto& registry = m_render_scene->registry();
+                    if (auto* pbr = registry.try_get<PBRMaterialComponent>(m_selected_entity)) {
+                        pbr->base_color_texture = path;
+
+                        // 独立化材质 + 换绑贴图 (slot 0 = BaseColor)
+                        const int32_t mat_index =
+                            m_render_resource->ensureEntityMaterial(m_selected_entity);
+                        if (mat_index >= 0 &&
+                            m_render_resource->setMaterialTexture(mat_index, 0, path)) {
+                            m_scene_status = "Base color -> " + path;
+                        } else {
+                            m_scene_status = "换纹理失败: " + path;
+                        }
+                    } else {
+                        m_scene_status = "拖放图片: 选中实体没有材质组件";
+                    }
+                } else {
+                    m_scene_status = "拖放图片: 请先在场景中选中一个实体";
+                }
+                LOG_INFO("drop: image '{}'", path);
+            } else {
+                m_scene_status = "不支持的文件类型: " + path;
+                LOG_WARN("drop: unsupported file '{}'", path);
+            }
+        }
+    }
+
+    void UIPass::setupDefaultLayout() {        // 只在首次运行 (imgui.ini 不存在) 时建立默认布局。
         // 之后用户拖动 / 停靠的布局会保存到 imgui.ini, 下次自动恢复。
         ImGuiIO& io = ImGui::GetIO();
         const bool has_layout = std::filesystem::exists(io.IniFilename ? io.IniFilename : "");
@@ -351,6 +479,9 @@ namespace Coconut {
     void UIPass::buildUI(const UIRenderStats& stats, UIRenderSettings& settings) {
         const ImVec4 accent(0.35f, 0.90f, 0.70f, 1.0f);
 
+        // 处理拖放进窗口的文件 (每帧消费一次, 按扩展名分流)
+        handleDroppedFiles();
+
         // docking 分支: 创建覆盖整个 viewport 的 dockspace,
         // 让下面的面板窗口可以停靠到屏幕边缘。
         // PassthruCentralNode 保持中央区域透明 (露出 3D 场景)。
@@ -382,8 +513,20 @@ namespace Coconut {
 
             // ---- 环境贴图 (IBL) ----
             ImGui::SeparatorText("Environment Map (IBL)");
-            ImGui::SetNextItemWidth(-110.0f);
+            ImGui::SetNextItemWidth(-180.0f);
             ImGui::InputText("##env_path", m_env_map_path, IM_ARRAYSIZE(m_env_map_path));
+            ImGui::SameLine();
+            if (ImGui::Button("...##env")) {
+                const std::string picked =
+                    openFileDialog("打开环境贴图", FileFilters::Image(), "exr");
+                if (!picked.empty()) {
+                    std::snprintf(m_env_map_path, sizeof(m_env_map_path), "%s",
+                                  toProjectRelative(picked).c_str());
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("浏览 HDR / EXR 环境贴图");
+            }
             ImGui::SameLine();
             if (ImGui::Button("Load Env")) {
                 if (m_render_resource) {
@@ -682,8 +825,19 @@ namespace Coconut {
 
         ImGui::SeparatorText("Scene");
 
-        ImGui::SetNextItemWidth(-160.0f);
+        ImGui::SetNextItemWidth(-230.0f);
         ImGui::InputText("##scene_path", m_scene_path, IM_ARRAYSIZE(m_scene_path));
+        ImGui::SameLine();
+        if (ImGui::Button("...##scene")) {
+            const std::string picked = openFileDialog("打开场景", FileFilters::Scene(), "cscene");
+            if (!picked.empty()) {
+                std::snprintf(m_scene_path, sizeof(m_scene_path), "%s",
+                              toProjectRelative(picked).c_str());
+            }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("浏览场景文件 (.cscene)");
+        }
 
         ImGui::SameLine();
         if (ImGui::Button("Save")) {
@@ -720,13 +874,24 @@ namespace Coconut {
 
         // ---- 动态加载外部模型 ----
         ImGui::SeparatorText("Load Model (glTF / glb)");
-        ImGui::SetNextItemWidth(-120.0f);
+        ImGui::SetNextItemWidth(-190.0f);
         ImGui::InputText("##model_path", m_model_path, IM_ARRAYSIZE(m_model_path));
+        ImGui::SameLine();
+        if (ImGui::Button("...##model")) {
+            const std::string picked = openFileDialog("打开模型", FileFilters::Model(), "gltf");
+            if (!picked.empty()) {
+                std::snprintf(m_model_path, sizeof(m_model_path), "%s",
+                              toProjectRelative(picked).c_str());
+            }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("浏览模型文件 (.gltf / .glb)");
+        }
         ImGui::SameLine();
         if (ImGui::Button("Load Model")) {
             loadModel(m_model_path);
         }
-        ImGui::TextDisabled("  输入 glTF/glb 路径后点击 Load Model, 场景会追加该模型");
+        ImGui::TextDisabled("  支持拖放模型/图片/场景/EXR 到窗口, 或点 ... 浏览");
 
         if (!m_scene_status.empty()) {
             ImGui::TextDisabled("%s", m_scene_status.c_str());
@@ -1143,9 +1308,21 @@ namespace Coconut {
 
             ImGui::PushID(i);
             ImGui::Text("%s", def.label);
-            ImGui::SetNextItemWidth(-150.0f);
+            ImGui::SetNextItemWidth(-200.0f);
             if (ImGui::InputText("##path", buffers[i], IM_ARRAYSIZE(buffers[i]))) {
                 *def.path = buffers[i];
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("...")) {
+                const std::string picked =
+                    openFileDialog(def.label, FileFilters::Image(), "png");
+                if (!picked.empty()) {
+                    *def.path = toProjectRelative(picked);
+                    std::snprintf(buffers[i], sizeof(buffers[i]), "%s", def.path->c_str());
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("浏览贴图文件");
             }
             ImGui::SameLine();
             if (ImGui::Button("Load")) {

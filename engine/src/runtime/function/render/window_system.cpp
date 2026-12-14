@@ -57,6 +57,8 @@ namespace Coconut {
         glfwSetMouseButtonCallback(m_window, mouseButtonCallback);
         glfwSetCursorPosCallback(m_window, cursorPositionCallback);
         glfwSetScrollCallback(m_window, scrollCallback);
+        // 文件拖放 (从资源管理器拖入窗口)
+        glfwSetDropCallback(m_window, dropCallback);
 
 
     }
@@ -219,6 +221,26 @@ namespace Coconut {
 
     void WindowSystem::scrollCallback(GLFWwindow *window, double xoffset, double yoffset) {
         LOG_INFO("scroll x:{0} y:{1}",xoffset,yoffset);
+    }
+
+    void WindowSystem::dropCallback(GLFWwindow* window, int path_count, const char* paths[]) {
+        WindowSystem* window_system = static_cast<WindowSystem*>(glfwGetWindowUserPointer(window));
+        if (!window_system || !paths) {
+            return;
+        }
+
+        for (int i = 0; i < path_count; ++i) {
+            if (paths[i]) {
+                window_system->m_dropped_files.emplace_back(paths[i]);
+                LOG_INFO("dropped file: {}", paths[i]);
+            }
+        }
+    }
+
+    std::vector<std::string> WindowSystem::consumeDroppedFiles() {
+        std::vector<std::string> result;
+        result.swap(m_dropped_files);
+        return result;
     }
 
     bool WindowSystem::shouldClose() {

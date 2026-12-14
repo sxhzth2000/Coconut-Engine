@@ -12,11 +12,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Vulkan REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
-# tinyexr: 源码 vendored 在 engine/3rdparty/tinyexr (单头文件 + exr_reader.hh)。
-# 不用 vcpkg 的预编译 tinyexr.lib:
-#   1) 它由更新的 MSVC STL 编译, 引用本工具集不存在的符号 -> LNK2019
-#   2) vcpkg 的 include 里缺 exr_reader.hh, 无法源码编译
-# 这里直接 include 项目内的头文件, 由 render_resource.cpp 定义 TINYEXR_IMPLEMENTATION。
+# OpenEXR: EXR / HDR 解码 (支持全部压缩含 DWAA/DWAB)
+find_package(OpenEXR CONFIG REQUIRED)
 
 # -----------------------------------------------------------------------------
 # EnTT (vendored header-only at engine/3rdparty/entt)
@@ -75,6 +72,10 @@ set(CCN_SOURCE_DIR
         runtime/core/time/time_system.cpp
         runtime/core/input/input_system.cpp
         runtime/core/input/input_system.h
+
+        # 系统文件对话框 (打开/保存文件, 零第三方依赖)
+        runtime/core/base/file_dialog.h
+        runtime/core/base/file_dialog.cpp
 
         # 反射 + 自动序列化 (meta_parser 生成代码在 _generated/)
         runtime/core/meta/json.h
@@ -192,8 +193,6 @@ add_library(CCN STATIC ${CCN_SOURCE_DIR})
 target_include_directories(CCN PUBLIC
         ${CCN_INCLUDE_DIR}
         ${Vulkan_INCLUDE_DIRS}
-        # vendored tinyexr (EXR/HDR 环境贴图解码)
-        ${CMAKE_SOURCE_DIR}/engine/3rdparty/tinyexr
 )
 
 # 链接库
@@ -204,10 +203,16 @@ target_link_libraries(CCN PUBLIC
         imgui
         entt
         nlohmann_json
+        OpenEXR::OpenEXR
 )
 target_compile_definitions(CCN
         PRIVATE
 )
+
+# Windows: 文件对话框需要 comdlg32 (GetOpenFileNameW / GetSaveFileNameW)
+if (WIN32)
+    target_link_libraries(CCN PUBLIC comdlg32)
+endif()
 
 # macOS
 if(APPLE)

@@ -4,6 +4,7 @@
 
 #pragma once
 #include <string>
+#include <vector>
 #include <GLFW/glfw3.h>
 
 namespace Coconut {
@@ -56,6 +57,13 @@ namespace Coconut {
         void getMouseDelta(double& dx, double& dy) const;
         void clearMouseDelta();
 
+        // ---- 文件拖放 ----
+        // 把文件从资源管理器拖进窗口时, GLFW 回调收集路径到此队列。
+        // 取走后队列清空 (事件只消费一次)。
+        std::vector<std::string> consumeDroppedFiles();
+
+        // 是否有待处理的拖放文件 (不消费)
+        bool hasDroppedFiles() const { return !m_dropped_files.empty(); }
 
     private:
         GLFWwindow* m_window{nullptr};
@@ -68,6 +76,9 @@ namespace Coconut {
 
         // framebuffer 尺寸变化时置位 (由 GLFW 回调写入)
         bool m_framebuffer_resized{false};
+
+        // 已拖入但尚未被消费的文件路径
+        std::vector<std::string> m_dropped_files;
 
         // 键盘状态: 索引为 GLFW key code
         bool m_keys[GLFW_KEY_LAST + 1]{false};
@@ -87,5 +98,6 @@ namespace Coconut {
         static void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
         static void cursorPositionCallback(GLFWwindow* window, double xpos, double ypos);
         static void scrollCallback(GLFWwindow* window, double xoffset, double yoffset);
+        static void dropCallback(GLFWwindow* window, int path_count, const char* paths[]);
     };
 }

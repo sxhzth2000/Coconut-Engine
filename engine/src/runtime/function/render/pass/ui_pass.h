@@ -129,6 +129,15 @@ namespace Coconut {
         // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。
         void setupDefaultLayout();
 
+        // 处理拖放进窗口的文件 (按扩展名分流: 模型 / 环境贴图 / 场景 / 图片)
+        void handleDroppedFiles();
+
+        // 把绝对路径转成相对工程根的路径 (便于场景序列化携带)
+        std::string toProjectRelative(const std::string& absolute_path) const;
+
+        // 取路径的小写扩展名 (含点, 如 ".gltf")
+        std::string toLowerExtension(const std::string& path) const;
+
         // 用反射渲染一个组件 (按组件类型名查实例)
         void drawReflectiveComponent(entt::registry& registry, entt::entity entity,
                                      const char* component_type, bool default_open);

@@ -1,4 +1,4 @@
-//
+﻿//
 // Created by tanhao on 2026/7/30.
 //
 // GPU 资源创建: 把 CPU 端场景数据转换成 Vulkan 资源。
@@ -11,21 +11,18 @@
 
 #include <cstring>
 #include <algorithm>
+#include <cmath>
+#include <vector>
 
 #include <glm/gtc/type_ptr.hpp>
 
-// EXR (HDR 环境贴图) 解码
-//
-// 不链接 vcpkg 预编译的 tinyexr.lib: 它用更新的 MSVC STL 编译,
-// 会产生 __std_search_1 / __std_find_last_trivial_1 等本工具集不存在的符号
-// (LNK2019)。tinyexr 是单头文件库, 这里直接编译实现。
-//
-// 压缩后端用 stb 的 zlib (TINYEXR_USE_STB_ZLIB), 复用本文件里已有的
-// STB_IMAGE_WRITE_IMPLEMENTATION, 避免引入 miniz 的路径依赖。
-#define TINYEXR_USE_MINIZ 0
-#define TINYEXR_USE_STB_ZLIB 1
-#define TINYEXR_IMPLEMENTATION
-#include <tinyexr.h>
+// EXR / HDR 解码: 使用 OpenEXR (vcpkg 的 OpenEXR::OpenEXR)。
+// OpenEXR 支持全部压缩方式 (含 DWAA/DWAB), 相机线性 float 数据保留完整 HDR 范围。
+#include <OpenEXR/ImfRgbaFile.h>
+#include <OpenEXR/ImfArray.h>
+#include <OpenEXR/ImfInputFile.h>
+#include <OpenEXR/ImfHeader.h>
+#include <Imath/half.h>
 
 #include "runtime/core/base/asset_path.h"
 #include "runtime/core/base/macro.h"
@@ -33,6 +30,58 @@
 #include "render_mehs.h"
 
 namespace Coconut {
+
+
+    // 用 OpenEXR 解码 EXR 文件为 RGBA float 数组 (行优先, 从上到下)。
+    // OpenEXR 支持全部压缩方式 (NONE/RLE/ZIP/ZIPS/PIZ/PXR24/B44/B44A/DWAA/DWAB),
+    // 因此不再需要压缩类型检查。
+    // 返回 false 表示解码失败。
+    static bool decodeExrToFloatRgba(const std::string& filename,
+                                     int& out_width, int& out_height,
+                                     std::vector<float>& out_pixels) {
+        try {
+            Imf::RgbaInputFile file(filename.c_str());
+            const Imf::Header& header = file.header();
+
+            const Imath::Box2i data_window = header.dataWindow();
+            const int width  = data_window.max.x - data_window.min.x + 1;
+            const int height = data_window.max.y - data_window.min.y + 1;
+
+            if (width <= 0 || height <= 0) {
+                LOG_ERROR("decodeExrToFloatRgba: invalid EXR size {}x{} '{}'",
+                          width, height, filename);
+                return false;
+            }
+
+            // EXR 的 dataWindow 可能不从 (0,0) 开始; setFrameBuffer 需要指定
+            // 像素数据的基址偏移 = -dataWindow.min
+            Imf::Array2D<Imf::Rgba> pixels(height, width);
+            file.setFrameBuffer(&pixels[0][0] - (data_window.min.x + data_window.min.y * width),
+                                1, width);
+            file.readPixels(data_window.min.y, data_window.max.y);
+
+            out_width  = width;
+            out_height = height;
+            out_pixels.assign(static_cast<size_t>(width) * height * 4, 0.0f);
+
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const Imf::Rgba& p = pixels[y][x];
+                    const size_t idx = (static_cast<size_t>(y) * width + x) * 4;
+                    out_pixels[idx + 0] = static_cast<float>(p.r);
+                    out_pixels[idx + 1] = static_cast<float>(p.g);
+                    out_pixels[idx + 2] = static_cast<float>(p.b);
+                    out_pixels[idx + 3] = static_cast<float>(p.a);
+                }
+            }
+
+            return true;
+        } catch (const std::exception& e) {
+            LOG_ERROR("decodeExrToFloatRgba: '{}' -> {}", filename, e.what());
+            return false;
+        }
+    }
+
 
     void RenderResource::prepareGeometryForSceneLoad(const std::string& model_path,
                                                      ResourceManager* asset_manager) {
@@ -596,18 +645,12 @@ namespace Coconut {
 
         const std::string resolved = resolveAssetPath(path);
 
-        float*  out_pixels = nullptr;
-        int     width = 0, height = 0;
-        const char* err = nullptr;
+        int    width = 0, height = 0;
+        std::vector<float> float_pixels;
 
-        // tinyexr 自动处理 channels / compression / 各种压缩(含 PIZ)
-        const int ret = LoadEXR(&out_pixels, &width, &height, resolved.c_str(), &err);
-        if (ret != TINYEXR_SUCCESS) {
-            LOG_ERROR("loadEnvironmentMap: failed to load '{}': {}",
-                      path, err ? err : "unknown");
-            if (err) {
-                FreeEXRErrorMessage(err);
-            }
+        // OpenEXR 解码: 支持全部压缩 (含 DWAA/DWAB), 保留线性 float 精度
+        if (!decodeExrToFloatRgba(resolved, width, height, float_pixels)) {
+            LOG_ERROR("loadEnvironmentMap: failed to load '{}'", path);
             return false;
         }
 
@@ -620,9 +663,9 @@ namespace Coconut {
             env = Texture{};
         }
 
-        env = createHdrTextureFromFloatPixels(out_pixels, static_cast<uint32_t>(width),
+        env = createHdrTextureFromFloatPixels(float_pixels.data(),
+                                             static_cast<uint32_t>(width),
                                              static_cast<uint32_t>(height));
-        free(out_pixels);
 
         if (!env._image_view) {
             LOG_ERROR("loadEnvironmentMap: failed to upload '{}'", path);
@@ -1028,29 +1071,96 @@ namespace Coconut {
 
         const std::string resolved = resolveAssetPath(path);
 
-        int iw = 0, ih = 0, n = 0;
-        unsigned char* pixels = stbi_load(resolved.c_str(), &iw, &ih, &n, 4);
-        if (!pixels) {
-            LOG_ERROR("loadTextureToPool: failed to load '{}' ({}): {}",
-                      path, resolved, stbi_failure_reason());
-            return -1;
+        // 按扩展名选择解码器:
+        //   .exr -> OpenEXR (HDR float, 常用于法线/粗糙度等线性贴图以及环境图)
+        //   其余 -> stb_image (PNG/JPG/TGA/BMP...)
+        // stb_image 不支持 EXR, 直接给它会报 "unknown image type"。
+        const size_t dot = resolved.find_last_of('.');
+        std::string  ext = (dot == std::string::npos) ? std::string{} : resolved.substr(dot);
+        for (char& c : ext) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
 
-        Texture tex = createTextureFromPixels(pixels, static_cast<uint32_t>(iw),
-                                              static_cast<uint32_t>(ih), is_srgb);
-        stbi_image_free(pixels);
+        Texture tex;
 
-        if (!tex._image_view) {
-            LOG_ERROR("loadTextureToPool: upload failed '{}'", path);
-            return -1;
+        if (ext == ".exr") {
+            // OpenEXR 解码 (支持全部压缩, 含 DWAA/DWAB)
+            int width = 0, height = 0;
+            std::vector<float> out_pixels;
+
+            if (!decodeExrToFloatRgba(resolved, width, height, out_pixels)) {
+                LOG_ERROR("loadTextureToPool: EXR decode failed '{}'", path);
+                return -1;
+            }
+
+            // 法线/粗糙度等线性贴图: EXR 是 float, 转成 8-bit 后与 stb 路径
+            // 使用同一种纹理格式 (R8G8B8A8_UNORM 或 _SRGB), 避免额外的格式分支。
+            const size_t pixel_count = static_cast<size_t>(width) * height;
+            std::vector<unsigned char> pixels(pixel_count * 4);
+
+            auto linear_to_srgb = [](float c) -> float {
+                return (c <= 0.0031308f) ? c * 12.92f
+                                         : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+            };
+
+            for (size_t i = 0; i < pixel_count; ++i) {
+                const float* src = out_pixels.data() + i * 4;
+
+                float r = src[0], g = src[1], b = src[2], a = src[3];
+                if (is_srgb) {
+                    r = linear_to_srgb(std::clamp(r, 0.0f, 1.0f));
+                    g = linear_to_srgb(std::clamp(g, 0.0f, 1.0f));
+                    b = linear_to_srgb(std::clamp(b, 0.0f, 1.0f));
+                }
+
+                auto to_u8 = [](float v) -> unsigned char {
+                    if (v <= 0.0f) return 0;
+                    if (v >= 1.0f) return 255;
+                    return static_cast<unsigned char>(v * 255.0f + 0.5f);
+                };
+
+                pixels[i * 4 + 0] = to_u8(r);
+                pixels[i * 4 + 1] = to_u8(g);
+                pixels[i * 4 + 2] = to_u8(b);
+                pixels[i * 4 + 3] = to_u8(a);
+            }
+
+            tex = createTextureFromPixels(pixels.data(),
+                                          static_cast<uint32_t>(width),
+                                          static_cast<uint32_t>(height), is_srgb);
+            if (!tex._image_view) {
+                LOG_ERROR("loadTextureToPool: EXR upload failed '{}'", path);
+                return -1;
+            }
+
+            LOG_INFO("loadTextureToPool (EXR): '{}' ({}x{}) srgb={}",
+                     path, width, height, is_srgb);
+        } else {
+            int iw = 0, ih = 0, n = 0;
+            unsigned char* pixels = stbi_load(resolved.c_str(), &iw, &ih, &n, 4);
+            if (!pixels) {
+                LOG_ERROR("loadTextureToPool: failed to load '{}' ({}): {}",
+                          path, resolved, stbi_failure_reason());
+                return -1;
+            }
+
+            tex = createTextureFromPixels(pixels, static_cast<uint32_t>(iw),
+                                          static_cast<uint32_t>(ih), is_srgb);
+            stbi_image_free(pixels);
+
+            if (!tex._image_view) {
+                LOG_ERROR("loadTextureToPool: upload failed '{}'", path);
+                return -1;
+            }
+
+            LOG_INFO("loadTextureToPool: '{}' ({}x{}) srgb={}", path, iw, ih, is_srgb);
         }
 
         auto& pool = m_global_render_resource._textures;
         pool.push_back(tex);
         const int32_t index = static_cast<int32_t>(pool.size()) - 1;
 
-        LOG_INFO("loadTextureToPool: '{}' -> index {} ({}x{}, srgb={})",
-                 path, index, iw, ih, is_srgb);
+        LOG_INFO("loadTextureToPool: '{}' -> pool index {}", path, index);
         return index;
     }
 
