@@ -163,9 +163,9 @@ namespace Coconut {
         //    本函数只能在 tick 开头 (flushPendingBufferDestroys 之后、命令录制之前) 调用。
         resetGpuGeometry();
 
-        // 3. 逐个配方重建, 写回新的 index_start / material_index
+        // 3. 逐个配方重建, 写回新的 index_start / material_index 到 submesh 结构
         for (entt::entity entity : entities) {
-            const auto& recipe = registry.get<StaticMeshComponent>(entity);
+            StaticMeshComponent& recipe = registry.get<StaticMeshComponent>(entity);
 
             if (recipe.source == GeometrySource::Primitive) {
                 Geometry geom;
@@ -181,8 +181,28 @@ namespace Coconut {
                     LOG_ERROR("rebuildGeometryFromRecipes: appendPrimitive failed");
                     continue;
                 }
-                scene.assignMesh(entity, index_start, index_count, -1, material_index);
-                scene.attachMaterial(entity, material_index, recipe.base_color, 0.0f, 0.55f);
+
+                // 图元只有一个 submesh。
+                // 关键: 必须保留旧的材质编辑 (含用户设置的贴图路径), 否则
+                // 保存场景 -> 加载场景 -> 重建几何后, 贴图路径会被这个空 submesh
+                // 覆盖丢失, 导致纹理无法还原。与下方模型分支保留 old_subs[i].material
+                // 的语义保持一致。
+                const bool had_old_material = !recipe.submeshes.empty();
+
+                SubMesh sub;
+                sub.index_start = index_start;
+                sub.index_count = index_count;
+                sub.local_transform = glm::mat4(1.0f);
+
+                if (had_old_material) {
+                    sub.material = recipe.submeshes[0].material;
+                } else {
+                    sub.material.base_color_factor = recipe.base_color;
+                    sub.material.metallic_factor  = 0.0f;
+                    sub.material.roughness_factor = 0.55f;
+                }
+                sub.material.material_index = material_index;
+                recipe.submeshes.assign(1, sub);
 
             } else {
                 if (!asset_manager || recipe.source_path.empty()) {
@@ -204,27 +224,32 @@ namespace Coconut {
                     continue;
                 }
 
-                auto* submesh_comp = registry.try_get<SubMeshComponent>(entity);
-                if (submesh_comp) {
-                    for (size_t i = 0; i < submesh_comp->entries.size() && i < submeshes.size(); ++i) {
-                        auto& entry = submesh_comp->entries[i];
-                        entry.index_start    = submeshes[i].index_start;
-                        entry.index_count    = submeshes[i].index_count;
-                        entry.material_index = submeshes[i].material_index;
-                        // 贴图索引随 appendScene 的 texture_base 偏移而变, 同步更新
-                        entry.base_color_texture         = submeshes[i].base_color_texture;
-                        entry.metallic_roughness_texture = submeshes[i].metallic_roughness_texture;
-                        entry.normal_texture             = submeshes[i].normal_texture;
-                        entry.occlusion_texture          = submeshes[i].occlusion_texture;
-                        entry.emissive_texture           = submeshes[i].emissive_texture;
+                // 重建 submesh 结构 (保留已编辑的材质/贴图路径, 只更新索引)
+                const size_t new_count = submeshes.size();
+                std::vector<SubMesh> old_subs = std::move(recipe.submeshes);
+                recipe.submeshes.clear();
+                recipe.submeshes.resize(new_count);
+
+                for (size_t i = 0; i < new_count; ++i) {
+                    SubMesh& sub = recipe.submeshes[i];
+                    sub.index_start = submeshes[i].index_start;
+                    sub.index_count = submeshes[i].index_count;
+                    sub.local_transform = glm::mat4(1.0f);
+
+                    // 保留旧 submesh 的材质编辑 (若数量匹配), 否则用 glTF 默认
+                    if (i < old_subs.size()) {
+                        sub.material = old_subs[i].material;
+                    } else {
+                        sub.material.base_color_factor = submeshes[i].base_color;
                     }
+                    sub.material.material_index = submeshes[i].material_index;
                 }
             }
         }
 
         LOG_INFO("rebuildGeometryFromRecipes: rebuilt {} entities", entities.size());
 
-        // 几何重建完成后, 材质表已就绪。此时才能按 PBR 组件的贴图路径
+        // 几何重建完成后, 材质表已就绪。此时才能按 submesh 内嵌材质的贴图路径
         // 重新加载贴图 (否则会作用在旧的/空的材质表上, 被上面的重建覆盖)。
         applyTextureSlotsFromComponents();
     }
@@ -320,159 +345,14 @@ namespace Coconut {
         LOG_INFO("RenderResource: initialized empty scene (no models)");
     }
 
+
     void RenderResource::initialize(RHI* rhi, const std::string& scene_file,
                                     ResourceManager* asset_manager) {
-        m_rhi = rhi;
-
-        if (!m_rhi) {
-            LOG_ERROR("RenderResource::initialize: rhi is null");
-            return;
-        }
-
-        // ---------------------------------------------------------------
-        // 1. 加载 CPU 端场景
-        //
-        //   有 ResourceManager 时走资源系统:
-        //     优先 .casset 二进制 (快) -> 回退源文件导入 -> 顺手生成 .casset
-        //   没有时直接解析源文件 (旧路径, 保留兼容)
-        // ---------------------------------------------------------------
-        if (asset_manager) {
-            std::string error;
-            auto        scene_ptr = asset_manager->loadSync(scene_file, &error);
-
-            if (scene_ptr) {
-                // 必须拷贝而非 move: loadSync 返回的是缓存中的 shared_ptr,
-                // move 会掏空缓存里的 SceneData, 导致后续同一路径加载时 meshes 为空。
-                m_global_render_resource._scene = *scene_ptr;
-                LOG_INFO("RenderResource: scene loaded via ResourceManager");
-            } else {
-                LOG_ERROR("RenderResource: ResourceManager load failed ({}), "
-                          "falling back to direct parse",
-                          error);
-                m_global_render_resource._scene = loadScene(scene_file);
-            }
-        } else {
-            m_global_render_resource._scene = loadScene(scene_file);
-        }
-
-        // ---------------------------------------------------------------
-        // 2. 合并所有网格 (便于使用单一大顶点/索引缓冲)
-        // ---------------------------------------------------------------
-        auto& scene = m_global_render_resource._scene;
-
-        std::vector<MeshVertexPosition>      positions;
-        std::vector<MeshVertexNormalTangent> normal_tangents;
-        std::vector<MeshVertexUV>            uvs;
-        std::vector<uint32_t>                indices;
-
-        uint32_t index_offset = 0;
-
-        for (StaticMeshData& mesh : scene.meshes) {
-            if (!mesh.m_vertex_buffer_data || !mesh.m_index_buffer_data ||
-                mesh.m_vertex_buffer_data->empty() || mesh.m_index_buffer_data->empty()) {
-                continue;
-            }
-
-            const uint32_t vertex_offset = static_cast<uint32_t>(positions.size());
-
-            for (const MeshVertexData& vertex : *mesh.m_vertex_buffer_data) {
-                MeshVertexPosition position{};
-                position.position = glm::vec4(vertex.position, 1.0f);
-
-                MeshVertexNormalTangent normal_tangent{};
-                normal_tangent.normal  = glm::vec4(vertex.normal, 0.0f);
-                normal_tangent.tangent = glm::vec4(vertex.tangent, 0.0f);
-
-                MeshVertexUV uv{};
-                uv.texcoord = glm::vec4(vertex.uv, 0.0f, 0.0f);
-
-                positions.push_back(position);
-                normal_tangents.push_back(normal_tangent);
-                uvs.push_back(uv);
-            }
-
-            for (uint32_t index : *mesh.m_index_buffer_data) {
-                indices.push_back(vertex_offset + index);
-            }
-
-            // submesh 的索引偏移从 mesh 局部空间转换到全局索引缓冲
-            for (StaticMeshData::SubMesh& submesh : mesh.m_submeshes) {
-                submesh.index_start += index_offset;
-                m_global_render_resource._draw_model_matrices.push_back(submesh.model_matrix);
-            }
-
-            index_offset += static_cast<uint32_t>(mesh.m_index_buffer_data->size());
-            m_global_render_resource._draw_call_count +=
-                static_cast<uint32_t>(mesh.m_submeshes.size());
-        }
-
-        LOG_INFO("mesh merged: vertices={}, indices={}, draw_calls={}", positions.size(), indices.size(),
-                 m_global_render_resource._draw_call_count);
-
-        m_global_render_resource._vertex_count   = static_cast<uint32_t>(positions.size());
-        m_global_render_resource._triangle_count = static_cast<uint32_t>(indices.size() / 3);
-
-        if (m_global_render_resource._draw_call_count > k_max_draw_calls) {
-            LOG_ERROR("too many draw calls: {} (max {})", m_global_render_resource._draw_call_count,
-                      k_max_draw_calls);
-        }
-
-        // 保留 CPU 镜像, 供运行时追加图元时重建缓冲
-        m_cpu_positions       = positions;
-        m_cpu_normal_tangents = normal_tangents;
-        m_cpu_uvs             = uvs;
-        m_cpu_indices         = indices;
-
-        // ---------------------------------------------------------------
-        // 3. 顶点 / 索引缓冲
-        // ---------------------------------------------------------------
-        rebuildMeshBuffers();
-
-        // ---------------------------------------------------------------
-        // 4. 贴图 + 材质 + 全局 storage buffer
-        // ---------------------------------------------------------------
-        createTextures();
-        createMaterials();
-        createGlobalStorageBuffer();
-
-        // ---------------------------------------------------------------
-        // 5. 构建 ECS 实体 (每个 submesh 一个, 带 Transform/Mesh/Material/PBR 组件)
-        // ---------------------------------------------------------------
-        m_global_render_resource._render_scene.buildFromSceneData(
-            m_global_render_resource._scene);
-
-        // ---------------------------------------------------------------
-        // 6. 统计走 forward lighting 的透明 draw call
-        //    (G-Buffer 只处理 OPAQUE / MASK)
-        // ---------------------------------------------------------------
-        {
-            uint32_t transparent_count = 0;
-
-            for (const StaticMeshData& mesh : m_global_render_resource._scene.meshes) {
-                for (const StaticMeshData::SubMesh& submesh : mesh.m_submeshes) {
-                    const bool has_material =
-                        submesh.material_index >= 0 &&
-                        submesh.material_index <
-                            static_cast<int32_t>(m_global_render_resource._materials.size());
-
-                    if (has_material &&
-                        m_global_render_resource._materials[submesh.material_index]
-                                ._uniform_data.alpha_mode == 2u) {
-                        ++transparent_count;
-                    }
-                }
-            }
-
-            m_global_render_resource._transparent_draw_call_count = transparent_count;
-
-            const uint32_t deferred_count =
-                m_global_render_resource._draw_call_count - transparent_count;
-
-            LOG_INFO("draw calls: {} (deferred={}, forward transparent={})",
-                     m_global_render_resource._draw_call_count, deferred_count, transparent_count);
-        }
-
-        LOG_INFO("RenderResource initialized");
+        // 旧的一次性加载路径已废弃 (它依赖已删除的 RenderScene::buildFromSceneData)。
+        // 现在统一走: initializeEmpty() + SceneSerializer::load() + rebuildGeometryFromRecipes()。
+        (void)scene_file;
+        (void)asset_manager;
+        initializeEmpty(rhi);
     }
 
     Texture RenderResource::createTextureFromPixels(const unsigned char* pixels, uint32_t width,
@@ -803,50 +683,49 @@ namespace Coconut {
         auto& materials = m_global_render_resource._materials;
         auto& registry = scene.registry();
 
-        // 逐实体比较 CPU 组件与 GPU uniform, 不同则上传。
-        // 不依赖 dirty 标志 —— 反射 setter / 手写 UI / 脚本都可能改组件,
-        // 统一用比较保证任何来源的修改都能同步。
-        auto view = registry.view<MaterialComponent, PBRMaterialComponent>();
-        for (auto [entity, material_ref, pbr] : view.each()) {
+        // 遍历所有 StaticMeshComponent 的 submesh, 把内嵌材质参数同步到 GPU uniform。
+        auto view = registry.view<StaticMeshComponent>();
+        for (auto [entity, static_mesh] : view.each()) {
             (void)entity;
 
-            const int32_t index = material_ref.material_index;
-            if (index < 0 || index >= static_cast<int32_t>(materials.size())) {
-                continue;
-            }
+            for (SubMesh& sub : static_mesh.submeshes) {
+                PBRMaterialComponent& pbr = sub.material;
+                const int32_t index = pbr.material_index;
+                if (index < 0 || index >= static_cast<int32_t>(materials.size())) {
+                    continue;
+                }
 
-            PBRMaterialUniformObject& uniform = materials[index]._uniform_data;
+                PBRMaterialUniformObject& uniform = materials[index]._uniform_data;
 
-            // 构造期望值
-            PBRMaterialUniformObject expected{};
-            expected.base_color_factor  = pbr.base_color_factor;
-            expected.emissive_factor    = glm::vec4(pbr.emissive_factor, 1.0f);
-            expected.metallic_factor    = pbr.metallic_factor;
-            expected.roughness_factor   = pbr.roughness_factor;
-            expected.normal_scale       = pbr.normal_scale;
-            expected.occlusion_strength = pbr.occlusion_strength;
-            expected.alpha_mode         = pbr.alpha_mode;
-            expected.is_double_sided    = pbr.double_sided ? 1u : 0u;
-            expected.alpha_cutoff       = pbr.alpha_cutoff;
-            expected.has_alpha_texture  = pbr.has_alpha_texture ? 1.0f : 0.0f;
+                PBRMaterialUniformObject expected{};
+                expected.base_color_factor  = pbr.base_color_factor;
+                expected.emissive_factor    = glm::vec4(pbr.emissive_factor, 1.0f);
+                expected.metallic_factor    = pbr.metallic_factor;
+                expected.roughness_factor   = pbr.roughness_factor;
+                expected.normal_scale       = pbr.normal_scale;
+                expected.occlusion_strength = pbr.occlusion_strength;
+                expected.alpha_mode         = pbr.alpha_mode;
+                expected.is_double_sided    = pbr.double_sided ? 1u : 0u;
+                expected.alpha_cutoff       = pbr.alpha_cutoff;
+                expected.has_alpha_texture  = pbr.has_alpha_texture ? 1.0f : 0.0f;
 
-            // 逐字段比较 (浮点用精确比较即可, ImGui 编辑是离散步进)
-            bool changed =
-                expected.base_color_factor  != uniform.base_color_factor ||
-                expected.emissive_factor    != uniform.emissive_factor ||
-                expected.metallic_factor    != uniform.metallic_factor ||
-                expected.roughness_factor   != uniform.roughness_factor ||
-                expected.normal_scale       != uniform.normal_scale ||
-                expected.occlusion_strength != uniform.occlusion_strength ||
-                expected.alpha_mode         != uniform.alpha_mode ||
-                expected.is_double_sided    != uniform.is_double_sided ||
-                expected.alpha_cutoff       != uniform.alpha_cutoff ||
-                expected.has_alpha_texture  != uniform.has_alpha_texture;
+                bool changed =
+                    expected.base_color_factor  != uniform.base_color_factor ||
+                    expected.emissive_factor    != uniform.emissive_factor ||
+                    expected.metallic_factor    != uniform.metallic_factor ||
+                    expected.roughness_factor   != uniform.roughness_factor ||
+                    expected.normal_scale       != uniform.normal_scale ||
+                    expected.occlusion_strength != uniform.occlusion_strength ||
+                    expected.alpha_mode         != uniform.alpha_mode ||
+                    expected.is_double_sided    != uniform.is_double_sided ||
+                    expected.alpha_cutoff       != uniform.alpha_cutoff ||
+                    expected.has_alpha_texture  != uniform.has_alpha_texture;
 
-            if (changed) {
-                uniform = expected;
-                m_rhi->mapBufferMemory(materials[index]._uniform_buffer_allocation,
-                                       &uniform, sizeof(PBRMaterialUniformObject));
+                if (changed) {
+                    uniform = expected;
+                    m_rhi->mapBufferMemory(materials[index]._uniform_buffer_allocation,
+                                           &uniform, sizeof(PBRMaterialUniformObject));
+                }
             }
         }
     }
@@ -1168,67 +1047,6 @@ namespace Coconut {
         return index;
     }
 
-    int32_t RenderResource::ensureEntityMaterial(entt::entity entity) {
-        auto& scene    = m_global_render_resource._render_scene;
-        auto& registry = scene.registry();
-        auto& materials = m_global_render_resource._materials;
-
-        const auto* material_ref = registry.try_get<MaterialComponent>(entity);
-        if (!material_ref || material_ref->material_index < 0 ||
-            material_ref->material_index >= static_cast<int32_t>(materials.size())) {
-            return -1;
-        }
-
-        // 若该材质只被这一个实体引用, 直接复用
-        const int32_t source_index = material_ref->material_index;
-        uint32_t      users        = 0;
-        for (auto [e, mc] : registry.view<MaterialComponent>().each()) {
-            (void)e;
-            if (mc.material_index == source_index) {
-                ++users;
-            }
-        }
-        if (users <= 1) {
-            return source_index;
-        }
-
-        // 被多个实体共用 -> 深拷贝一份专属材质
-        MaterialRenderResource copy = materials[source_index];
-
-        // 复制材质要重新分配 uniform buffer (不能共享句柄)
-        copy._uniform_buffer            = nullptr;
-        copy._uniform_buffer_allocation = nullptr;
-        copy._descriptor_set            = nullptr;  // 由 refreshMaterialDescriptors 重建
-
-        m_rhi->createBufferVMA(sizeof(PBRMaterialUniformObject),
-                               vk::BufferUsageFlagBits::eUniformBuffer,
-                               VMA_MEMORY_USAGE_CPU_TO_GPU,
-                               copy._uniform_buffer, copy._uniform_buffer_allocation);
-        m_rhi->mapBufferMemory(copy._uniform_buffer_allocation, &copy._uniform_data,
-                               sizeof(PBRMaterialUniformObject));
-
-        materials.push_back(copy);
-        const int32_t new_index = static_cast<int32_t>(materials.size()) - 1;
-
-        // 更新实体指向新材质
-        auto* mutable_ref = registry.try_get<MaterialComponent>(entity);
-        mutable_ref->material_index = new_index;
-
-        // SubMeshComponent 的 entries 也要指向新材质 (模型实体走这条路)
-        if (auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
-            for (auto& entry : submesh->entries) {
-                if (entry.material_index == source_index) {
-                    entry.material_index = new_index;
-                }
-            }
-        }
-
-        scene.rebuildMaterialMap();
-
-        LOG_INFO("ensureEntityMaterial: entity cloned material {} -> {}", source_index, new_index);
-        return new_index;
-    }
-
     bool RenderResource::setMaterialTexture(int32_t material_index, uint32_t slot,
                                             const std::string& path) {
         auto& materials = m_global_render_resource._materials;
@@ -1294,55 +1112,32 @@ namespace Coconut {
         auto& scene    = m_global_render_resource._render_scene;
         auto& registry = scene.registry();
 
-        // 遍历所有带 PBRMaterialComponent 的实体, 把它们的贴图路径重新加载到 GPU。
-        auto view = registry.view<PBRMaterialComponent>();
-        for (auto [entity, pbr] : view.each()) {
-            // 收集需要换绑的槽位 (只处理非空路径)
-            const std::pair<const std::string*, uint32_t> slots[5] = {
-                {&pbr.base_color_texture,         0},
-                {&pbr.metallic_roughness_texture, 1},
-                {&pbr.normal_texture,             2},
-                {&pbr.occlusion_texture,          3},
-                {&pbr.emissive_texture,           4},
-            };
+        // 遍历所有 StaticMeshComponent 的 submesh, 把内嵌材质的贴图路径重新加载到 GPU。
+        auto view = registry.view<StaticMeshComponent>();
+        for (auto [entity, static_mesh] : view.each()) {
+            (void)entity;
 
-            bool has_any = false;
-            for (const auto& [path, slot] : slots) {
-                (void)slot;
-                if (!path->empty()) {
-                    has_any = true;
-                    break;
+            for (SubMesh& sub : static_mesh.submeshes) {
+                PBRMaterialComponent& pbr = sub.material;
+                if (pbr.material_index < 0) {
+                    continue;
                 }
-            }
-            if (!has_any) {
-                continue;
-            }
 
-            // 收集该实体需要换绑的所有材质索引
-            std::vector<int32_t> material_indices;
+                const std::pair<const std::string*, uint32_t> slots[5] = {
+                    {&pbr.base_color_texture,         0},
+                    {&pbr.metallic_roughness_texture, 1},
+                    {&pbr.normal_texture,             2},
+                    {&pbr.occlusion_texture,          3},
+                    {&pbr.emissive_texture,           4},
+                };
 
-            if (auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
-                // 模型实体: 材质在 SubMeshComponent 的 entries 里 (每个 submesh 一个)
-                for (const auto& entry : submesh->entries) {
-                    if (entry.material_index >= 0) {
-                        material_indices.push_back(entry.material_index);
-                    }
-                }
-            } else if (auto* material_ref = registry.try_get<MaterialComponent>(entity)) {
-                // 内置图元: 材质在 MaterialComponent 上 (先独立化, 避免影响共享材质)
-                if (material_ref->material_index >= 0) {
-                    const int32_t idx = ensureEntityMaterial(entity);
-                    if (idx >= 0) {
-                        material_indices.push_back(idx);
-                    }
-                }
-            }
-
-            // 逐个材质、逐个槽位换绑
-            for (int32_t mat_index : material_indices) {
                 for (const auto& [path, slot] : slots) {
-                    if (!path->empty()) {
-                        setMaterialTexture(mat_index, slot, *path);
+                    // 空字符串 = 沿用 glTF 原始贴图 (appendScene 已绑定)。
+                    // "gltf" 是历史版本的占位哨兵 (旧 .cscene 存档里可能残留),
+                    // 同样跳过, 否则会被当作文件路径 loadTextureToPool("gltf")
+                    // 报 "can't fopen"。
+                    if (!path->empty() && *path != "gltf") {
+                        setMaterialTexture(pbr.material_index, slot, *path);
                     }
                 }
             }

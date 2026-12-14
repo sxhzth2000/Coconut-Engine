@@ -23,6 +23,11 @@ namespace TypeFieldReflectionOparator{
             return count;
         }
         // fields
+        static const char* getFieldName_material_index(){ return "material_index";}
+        static const char* getFieldTypeName_material_index(){ return "int32_t";}
+        static void set_material_index(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->material_index = *static_cast<int32_t*>(field_value);}
+        static void* get_material_index(void* instance){ return static_cast<void*>(&(static_cast<PBRMaterialComponent*>(instance)->material_index));}
+        static bool isArray_material_index(){ return false; }
         static const char* getFieldName_base_color_factor(){ return "base_color_factor";}
         static const char* getFieldTypeName_base_color_factor(){ return "glm::vec4";}
         static void set_base_color_factor(void* instance, void* field_value){ static_cast<PBRMaterialComponent*>(instance)->base_color_factor = *static_cast<glm::vec4*>(field_value);}
@@ -111,6 +116,14 @@ namespace TypeFieldReflectionOparator{
 
 
     void TypeWrapperRegister_PBRMaterialComponent(){
+        FieldFunctionTuple* field_function_tuple_material_index=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_material_index,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_material_index,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldName_material_index,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::getFieldTypeName_material_index,
+            &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::isArray_material_index);
+        REGISTER_FIELD_TO_MAP("PBRMaterialComponent", field_function_tuple_material_index);
         FieldFunctionTuple* field_function_tuple_base_color_factor=new FieldFunctionTuple(
             &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::set_base_color_factor,
             &TypeFieldReflectionOparator::TypePBRMaterialComponentOperator::get_base_color_factor,

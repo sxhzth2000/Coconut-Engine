@@ -156,83 +156,44 @@ namespace Coconut {
                 };
             }
 
-            if (const auto* mesh = registry.try_get<MeshComponent>(entity)) {
-                components["MeshComponent"] = {
-                    {"index_start", mesh->index_start},
-                    {"index_count", mesh->index_count},
-                    {"mesh_index", mesh->mesh_index},
-                };
-            }
-
-            // StaticMesh 几何来源配方 (Load 时据此重新生成)
+            // StaticMesh 组件: 几何配方 + 所有 submesh (每个内嵌材质)
             if (const auto* sm = registry.try_get<StaticMeshComponent>(entity)) {
+                json submeshes = json::array();
+                for (const auto& sub : sm->submeshes) {
+                    const auto& pbr = sub.material;
+                    submeshes.push_back({
+                        {"index_start", sub.index_start},
+                        {"index_count", sub.index_count},
+                        {"local_transform", mat4ToJson(sub.local_transform)},
+                        // 材质 (内嵌)
+                        {"material_index", pbr.material_index},
+                        {"base_color_factor", vec4ToJson(pbr.base_color_factor)},
+                        {"emissive_factor", vec3ToJson(pbr.emissive_factor)},
+                        {"metallic_factor", pbr.metallic_factor},
+                        {"roughness_factor", pbr.roughness_factor},
+                        {"normal_scale", pbr.normal_scale},
+                        {"occlusion_strength", pbr.occlusion_strength},
+                        {"alpha_cutoff", pbr.alpha_cutoff},
+                        {"alpha_mode", pbr.alpha_mode},
+                        {"double_sided", pbr.double_sided},
+                        {"has_alpha_texture", pbr.has_alpha_texture},
+                        {"base_color_texture", pbr.base_color_texture},
+                        {"metallic_roughness_texture", pbr.metallic_roughness_texture},
+                        {"normal_texture", pbr.normal_texture},
+                        {"occlusion_texture", pbr.occlusion_texture},
+                        {"emissive_texture", pbr.emissive_texture},
+                    });
+                }
+
                 components["StaticMeshComponent"] = {
                     {"source", static_cast<uint32_t>(sm->source)},
                     {"source_path", sm->source_path},
-                    {"submesh_index", sm->submesh_index},
                     {"primitive_type", sm->primitive_type},
                     {"primitive_half_extents", vec3ToJson(sm->primitive_half_extents)},
                     {"primitive_radius", sm->primitive_radius},
                     {"primitive_half_height", sm->primitive_half_height},
                     {"base_color", vec4ToJson(sm->base_color)},
-                };
-            }
-
-            // SubMeshComponent: 该模型的所有 submesh 条目
-            if (const auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
-                json entries = json::array();
-                for (const auto& e : submesh->entries) {
-                    entries.push_back({
-                        {"index_start", e.index_start},
-                        {"index_count", e.index_count},
-                        {"material_index", e.material_index},
-                        {"base_color_texture", e.base_color_texture},
-                        {"metallic_roughness_texture", e.metallic_roughness_texture},
-                        {"normal_texture", e.normal_texture},
-                        {"occlusion_texture", e.occlusion_texture},
-                        {"emissive_texture", e.emissive_texture},
-                    });
-                }
-                components["SubMeshComponent"] = {{"entries", entries}};
-            }
-
-            // 贴图引用
-            if (const auto* tex = registry.try_get<TextureRefComponent>(entity)) {
-                components["TextureRefComponent"] = {
-                    {"base_color_index", tex->base_color_index},
-                    {"metallic_roughness_index", tex->metallic_roughness_index},
-                    {"normal_index", tex->normal_index},
-                    {"occlusion_index", tex->occlusion_index},
-                    {"emissive_index", tex->emissive_index},
-                };
-            }
-
-            // 纹理槽已并入 PBRMaterialComponent, 见下方序列化
-
-            if (const auto* material = registry.try_get<MaterialComponent>(entity)) {
-                components["MaterialComponent"] = {
-                    {"material_index", material->material_index},
-                };
-            }
-
-            if (const auto* pbr = registry.try_get<PBRMaterialComponent>(entity)) {
-                components["PBRMaterialComponent"] = {
-                    {"base_color_factor", vec4ToJson(pbr->base_color_factor)},
-                    {"emissive_factor", vec3ToJson(pbr->emissive_factor)},
-                    {"metallic_factor", pbr->metallic_factor},
-                    {"roughness_factor", pbr->roughness_factor},
-                    {"normal_scale", pbr->normal_scale},
-                    {"occlusion_strength", pbr->occlusion_strength},
-                    {"alpha_cutoff", pbr->alpha_cutoff},
-                    {"alpha_mode", pbr->alpha_mode},
-                    {"double_sided", pbr->double_sided},
-                    {"has_alpha_texture", pbr->has_alpha_texture},
-                    // ---- 贴图槽 (用户指定的路径, Load 时重新加载) ----
-                    {"base_color_texture", pbr->base_color_texture},
-                    {"metallic_roughness_texture", pbr->metallic_roughness_texture},
-                    {"normal_texture", pbr->normal_texture},
-                    {"occlusion_texture", pbr->occlusion_texture},
-                    {"emissive_texture", pbr->emissive_texture},
+                    {"submeshes", submeshes},
                 };
             }
 
@@ -387,19 +348,7 @@ namespace Coconut {
                 registry.emplace<TransformComponent>(entity, transform);
             }
 
-            // Mesh
-            if (components.contains("MeshComponent")) {
-                const json& m = components["MeshComponent"];
-
-                MeshComponent mesh;
-                mesh.index_start = m.value("index_start", 0u);
-                mesh.index_count = m.value("index_count", 0u);
-                mesh.mesh_index  = m.value("mesh_index", -1);
-
-                registry.emplace<MeshComponent>(entity, mesh);
-            }
-
-            // StaticMesh 几何来源配方
+            // StaticMesh 组件: 几何配方 + 所有 submesh (每个内嵌材质)
             if (components.contains("StaticMeshComponent")) {
                 const json& s = components["StaticMeshComponent"];
 
@@ -407,7 +356,6 @@ namespace Coconut {
                 sm.source                 = static_cast<GeometrySource>(
                     s.value("source", static_cast<uint32_t>(GeometrySource::Model)));
                 sm.source_path            = s.value("source_path", std::string{});
-                sm.submesh_index          = s.value("submesh_index", -1);
                 sm.primitive_type         = s.value("primitive_type", 0u);
                 sm.primitive_half_extents = jsonToVec3(
                     s.value("primitive_half_extents", json::array()), glm::vec3(0.5f));
@@ -415,79 +363,38 @@ namespace Coconut {
                 sm.primitive_half_height  = s.value("primitive_half_height", 0.5f);
                 sm.base_color             = jsonToVec4(
                     s.value("base_color", json::array()), glm::vec4(0.8f));
-                registry.emplace<StaticMeshComponent>(entity, sm);
-            }
 
-            // SubMeshComponent: 恢复所有 submesh 条目
-            if (components.contains("SubMeshComponent")) {
-                const json& s = components["SubMeshComponent"];
+                if (s.contains("submeshes") && s["submeshes"].is_array()) {
+                    for (const json& e : s["submeshes"]) {
+                        SubMesh sub;
+                        sub.index_start    = e.value("index_start", 0u);
+                        sub.index_count    = e.value("index_count", 0u);
+                        sub.local_transform = jsonToMat4(
+                            e.value("local_transform", json::array()));
 
-                SubMeshComponent submesh_comp;
-                if (s.contains("entries") && s["entries"].is_array()) {
-                    for (const json& e : s["entries"]) {
-                        SubMeshEntry entry;
-                        entry.index_start    = e.value("index_start", 0u);
-                        entry.index_count    = e.value("index_count", 0u);
-                        entry.material_index = e.value("material_index", -1);
-                        entry.base_color_texture         = e.value("base_color_texture", -1);
-                        entry.metallic_roughness_texture = e.value("metallic_roughness_texture", -1);
-                        entry.normal_texture             = e.value("normal_texture", -1);
-                        entry.occlusion_texture          = e.value("occlusion_texture", -1);
-                        entry.emissive_texture           = e.value("emissive_texture", -1);
-                        submesh_comp.entries.push_back(entry);
+                        PBRMaterialComponent& pbr = sub.material;
+                        pbr.material_index      = e.value("material_index", -1);
+                        pbr.base_color_factor   = jsonToVec4(e.value("base_color_factor", json::array()));
+                        pbr.emissive_factor     = jsonToVec3(e.value("emissive_factor", json::array()));
+                        pbr.metallic_factor     = e.value("metallic_factor", 1.0f);
+                        pbr.roughness_factor    = e.value("roughness_factor", 1.0f);
+                        pbr.normal_scale        = e.value("normal_scale", 1.0f);
+                        pbr.occlusion_strength  = e.value("occlusion_strength", 1.0f);
+                        pbr.alpha_cutoff        = e.value("alpha_cutoff", 0.5f);
+                        pbr.alpha_mode          = e.value("alpha_mode", 0u);
+                        pbr.double_sided        = e.value("double_sided", false);
+                        pbr.has_alpha_texture   = e.value("has_alpha_texture", false);
+                        pbr.base_color_texture         = e.value("base_color_texture", std::string{});
+                        pbr.metallic_roughness_texture = e.value("metallic_roughness_texture", std::string{});
+                        pbr.normal_texture             = e.value("normal_texture", std::string{});
+                        pbr.occlusion_texture          = e.value("occlusion_texture", std::string{});
+                        pbr.emissive_texture           = e.value("emissive_texture", std::string{});
+
+                        sm.submeshes.push_back(std::move(sub));
                     }
                 }
-                registry.emplace<SubMeshComponent>(entity, submesh_comp);
-            }
 
-            // 贴图引用
-            if (components.contains("TextureRefComponent")) {
-                const json& t = components["TextureRefComponent"];
-
-                TextureRefComponent tex;
-                tex.base_color_index         = t.value("base_color_index", -1);
-                tex.metallic_roughness_index = t.value("metallic_roughness_index", -1);
-                tex.normal_index             = t.value("normal_index", -1);
-                tex.occlusion_index          = t.value("occlusion_index", -1);
-                tex.emissive_index           = t.value("emissive_index", -1);
-                registry.emplace<TextureRefComponent>(entity, tex);
-            }
-
-            // 纹理槽已并入 PBRMaterialComponent (见下)
-
-            // Material 引用
-            if (components.contains("MaterialComponent")) {
-                MaterialComponent material;
-                material.material_index =
-                    components["MaterialComponent"].value("material_index", -1);
-                registry.emplace<MaterialComponent>(entity, material);
-            }
-
-            // PBR 材质
-            if (components.contains("PBRMaterialComponent")) {
-                const json& p = components["PBRMaterialComponent"];
-
-                PBRMaterialComponent pbr;
-                pbr.base_color_factor =
-                    jsonToVec4(p.value("base_color_factor", json::array()));
-                pbr.emissive_factor   = jsonToVec3(p.value("emissive_factor", json::array()));
-                pbr.metallic_factor   = p.value("metallic_factor", 1.0f);
-                pbr.roughness_factor  = p.value("roughness_factor", 1.0f);
-                pbr.normal_scale      = p.value("normal_scale", 1.0f);
-                pbr.occlusion_strength = p.value("occlusion_strength", 1.0f);
-                pbr.alpha_cutoff      = p.value("alpha_cutoff", 0.5f);
-                pbr.alpha_mode        = p.value("alpha_mode", 0u);
-                pbr.double_sided      = p.value("double_sided", false);
-                pbr.has_alpha_texture = p.value("has_alpha_texture", false);
-
-                // ---- 贴图槽 (用户指定的路径) ----
-                pbr.base_color_texture         = p.value("base_color_texture", std::string{});
-                pbr.metallic_roughness_texture = p.value("metallic_roughness_texture", std::string{});
-                pbr.normal_texture             = p.value("normal_texture", std::string{});
-                pbr.occlusion_texture          = p.value("occlusion_texture", std::string{});
-                pbr.emissive_texture           = p.value("emissive_texture", std::string{});
-
-                registry.emplace<PBRMaterialComponent>(entity, pbr);
+                registry.emplace<StaticMeshComponent>(entity, std::move(sm));
             }
 
             // 可见性

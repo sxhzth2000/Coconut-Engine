@@ -201,11 +201,6 @@ namespace Coconut {
         // 实体级材质独立化 + 换纹理
         // ---------------------------------------------------------------------
 
-        // 确保实体拥有**独享**的材质副本 (深拷贝当前材质的所有字段和贴图 view)。
-        // 返回新材质索引; 失败返回 -1。
-        // 用于"只改这个实体的贴图/参数, 不影响共用同一材质的其他实体"。
-        int32_t ensureEntityMaterial(entt::entity entity);
-
         // 给材质的某个槽位换贴图 (加载文件 -> 上传 -> 绑定 view)。
         //   slot: 0=baseColor 1=metallicRoughness 2=normal 3=occlusion 4=emissive
         //   path: 图片路径 (空字符串表示恢复默认)
@@ -242,10 +237,9 @@ namespace Coconut {
             return m_global_render_resource._environment_map_path;
         }
 
-        // 从 ECS 组件的贴图路径重新加载并绑定贴图。
-        // 用于场景反序列化后: PBRMaterialComponent 的 5 个 *_texture 字段只保存了
-        // 文件路径, 需要在 GPU 侧重新加载。逐实体调用 ensureEntityMaterial 独立化
-        // 材质后再 setMaterialTexture。
+        // 从 submesh 内嵌材质的贴图路径重新加载并绑定贴图。
+        // 用于场景反序列化后: 材质的 5 个 *_texture 字段只保存了文件路径,
+        // 需要在 GPU 侧重新加载并绑定。
         void applyTextureSlotsFromComponents();
 
         // 顶点/索引总数 (追加图元后更新)

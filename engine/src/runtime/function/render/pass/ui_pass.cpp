@@ -425,23 +425,26 @@ namespace Coconut {
                 LOG_INFO("drop: scene '{}' loaded={}", path, error.empty());
             } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
                        ext == ".tga" || ext == ".bmp") {
-                // 图片: 若当前选中实体有材质, 换到它的 Base Color 槽并立即生效
+                // 图片: 若当前选中实体有 StaticMesh, 换到它的第一个 submesh Base Color 槽
                 if (m_selected_entity != entt::null) {
                     auto& registry = m_render_scene->registry();
-                    if (auto* pbr = registry.try_get<PBRMaterialComponent>(m_selected_entity)) {
-                        pbr->base_color_texture = path;
+                    if (auto* sm = registry.try_get<StaticMeshComponent>(m_selected_entity)) {
+                        if (!sm->submeshes.empty()) {
+                            SubMesh& sub = sm->submeshes[0];
+                            sub.material.base_color_texture = path;
 
-                        // 独立化材质 + 换绑贴图 (slot 0 = BaseColor)
-                        const int32_t mat_index =
-                            m_render_resource->ensureEntityMaterial(m_selected_entity);
-                        if (mat_index >= 0 &&
-                            m_render_resource->setMaterialTexture(mat_index, 0, path)) {
-                            m_scene_status = "Base color -> " + path;
+                            if (sub.material.material_index >= 0 &&
+                                m_render_resource->setMaterialTexture(sub.material.material_index,
+                                                                      0, path)) {
+                                m_scene_status = "Base color -> " + path;
+                            } else {
+                                m_scene_status = "换纹理失败: " + path;
+                            }
                         } else {
-                            m_scene_status = "换纹理失败: " + path;
+                            m_scene_status = "拖放图片: 选中实体没有子网格";
                         }
                     } else {
-                        m_scene_status = "拖放图片: 选中实体没有材质组件";
+                        m_scene_status = "拖放图片: 选中实体没有 StaticMesh";
                     }
                 } else {
                     m_scene_status = "拖放图片: 请先在场景中选中一个实体";
@@ -748,7 +751,7 @@ namespace Coconut {
         ImGui::Separator();
 
         // ---------------- 实体列表 ----------------
-        ImGui::Text("Entities: %zu", registry.view<MeshComponent>().size());
+        ImGui::Text("Entities: %zu", registry.view<StaticMeshComponent>().size());
         ImGui::SameLine();
         ImGui::Checkbox("Transparent only", &m_filter_transparent_only);
 
@@ -774,7 +777,7 @@ namespace Coconut {
             // 透明过滤 (只对有网格的实体有意义)
             if (m_filter_transparent_only &&
                 (!registry.all_of<TransparentTag>(entity) ||
-                 !registry.all_of<MeshComponent>(entity))) {
+                 !registry.all_of<StaticMeshComponent>(entity))) {
                 continue;
             }
 
@@ -1016,11 +1019,11 @@ namespace Coconut {
             // ---- 复制已有网格 ----
             ImGui::TextDisabled("Duplicate an existing mesh:");
 
-            auto view = registry.view<NameComponent, MeshComponent>();
+            auto view = registry.view<NameComponent, StaticMeshComponent>();
             int  index = 0;
 
-            for (auto [entity, name, mesh] : view.each()) {
-                (void)mesh;
+            for (auto [entity, name, sm] : view.each()) {
+                (void)sm;
 
                 ImGui::PushID(index++);
                 if (ImGui::Selectable(name.name.c_str())) {
@@ -1114,48 +1117,35 @@ namespace Coconut {
             return;
         }
 
-        // 3. 一个 StaticMesh = 一个实体, 所有 submesh 作为 SubMeshComponent 的 entries
+        // 3. 一个 StaticMesh = 一个实体, 所有 submesh 内嵌其中 (每个含独立材质)
         const std::string model_name = std::filesystem::path(path).stem().string();
         const entt::entity entity = m_render_scene->createEntity(model_name);
         auto& registry = m_render_scene->registry();
 
-        // StaticMesh 资源身份 / 重建配方 (整个模型一个)
         StaticMeshComponent static_mesh;
-        static_mesh.source        = GeometrySource::Model;
-        static_mesh.source_path   = path;
-        static_mesh.submesh_index = -1;  // 全部 submesh
-        registry.emplace<StaticMeshComponent>(entity, static_mesh);
+        static_mesh.source      = GeometrySource::Model;
+        static_mesh.source_path = path;
 
-        // SubMesh entries: 每个 entry 对应一个 draw call
-        SubMeshComponent submesh_comp;
         for (const auto& sub : submeshes) {
-            SubMeshEntry entry;
-            entry.index_start    = sub.index_start;
-            entry.index_count    = sub.index_count;
-            entry.material_index = sub.material_index;
-            entry.base_color_texture         = sub.base_color_texture;
-            entry.metallic_roughness_texture = sub.metallic_roughness_texture;
-            entry.normal_texture             = sub.normal_texture;
-            entry.occlusion_texture          = sub.occlusion_texture;
-            entry.emissive_texture           = sub.emissive_texture;
-            submesh_comp.entries.push_back(entry);
+            SubMesh entry;
+            entry.index_start     = sub.index_start;
+            entry.index_count     = sub.index_count;
+            entry.local_transform = glm::mat4(1.0f);
+            entry.material.material_index      = sub.material_index;
+            entry.material.base_color_factor   = sub.base_color;
+            entry.material.metallic_factor     = 0.0f;
+            entry.material.roughness_factor    = 0.55f;
+            // 贴图槽路径留空 = 沿用 glTF 原始贴图 (appendScene 已按材质索引绑定好 view)。
+            // 不能用 "gltf" 占位: applyTextureSlotsFromComponents 会把非空路径当文件
+            // 去 loadTextureToPool("gltf")，导致 "can't fopen" 报错。
+            entry.material.base_color_texture         = "";
+            entry.material.metallic_roughness_texture = "";
+            entry.material.normal_texture             = "";
+            entry.material.occlusion_texture          = "";
+            entry.material.emissive_texture           = "";
+            static_mesh.submeshes.push_back(std::move(entry));
         }
-        registry.emplace<SubMeshComponent>(entity, submesh_comp);
-
-        // 贴图引用 (取第一个 submesh 的, 供反射 UI 显示)
-        if (!submeshes.empty()) {
-            const auto& first = submeshes.front();
-            TextureRefComponent tex_ref;
-            tex_ref.base_color_index         = first.base_color_texture;
-            tex_ref.metallic_roughness_index = first.metallic_roughness_texture;
-            tex_ref.normal_index             = first.normal_texture;
-            tex_ref.occlusion_index          = first.occlusion_texture;
-            tex_ref.emissive_index           = first.emissive_texture;
-            registry.emplace<TextureRefComponent>(entity, tex_ref);
-
-            m_render_scene->attachMaterial(entity, first.material_index, first.base_color,
-                                           0.0f, 0.5f);
-        }
+        registry.emplace<StaticMeshComponent>(entity, std::move(static_mesh));
 
         const int created = static_cast<int>(submeshes.size());
 
@@ -1224,10 +1214,7 @@ namespace Coconut {
         // 3. 创建实体
         const entt::entity entity = m_render_scene->createEntity(name);
 
-        m_render_scene->assignMesh(entity, index_start, index_count, -1, material_index);
-        m_render_scene->attachMaterial(entity, material_index, base_color, 0.0f, 0.55f);
-
-        // 3b. 记录几何来源配方 (Load 时据此重新生成)
+        // 3b. StaticMesh: 几何配方 + 单个 submesh (内嵌材质)
         StaticMeshComponent recipe;
         recipe.source                  = GeometrySource::Primitive;
         recipe.primitive_type          = static_cast<uint32_t>(type);
@@ -1235,7 +1222,18 @@ namespace Coconut {
         recipe.primitive_radius        = geometry.radius;
         recipe.primitive_half_height   = geometry.half_height;
         recipe.base_color              = base_color;
-        m_render_scene->registry().emplace<StaticMeshComponent>(entity, recipe);
+
+        SubMesh sub;
+        sub.index_start    = index_start;
+        sub.index_count    = index_count;
+        sub.local_transform = glm::mat4(1.0f);
+        sub.material.material_index    = material_index;
+        sub.material.base_color_factor = base_color;
+        sub.material.metallic_factor   = 0.0f;
+        sub.material.roughness_factor  = 0.55f;
+        recipe.submeshes.push_back(std::move(sub));
+
+        m_render_scene->registry().emplace<StaticMeshComponent>(entity, std::move(recipe));
 
         // 平面默认贴地, 其它图元稍微抬高避免与地面穿插
         if (auto* transform = m_render_scene->registry().try_get<TransformComponent>(entity)) {
@@ -1267,127 +1265,136 @@ namespace Coconut {
         drawReflectiveComponent(registry, entity, "CameraComponent", true);
         drawReflectiveComponent(registry, entity, "LightComponent", true);
         drawReflectiveComponent(registry, entity, "AmbientLightComponent", false);
+        // StaticMeshComponent 面板内嵌所有 submesh (每个含材质编辑)
         drawReflectiveComponent(registry, entity, "StaticMeshComponent", false);
-        drawReflectiveComponent(registry, entity, "TextureRefComponent", false);
-        // PBRMaterialComponent 面板内含材质参数 + 贴图槽 (见 drawReflectiveComponent)
-        drawReflectiveComponent(registry, entity, "PBRMaterialComponent", false);
         drawReflectiveComponent(registry, entity, "VisibilityComponent", true);
         // 反射 UI 可视化验证: 此组件的字段完全由反射驱动显示, 无手写控件
         drawReflectiveComponent(registry, entity, "ReflectionTestComponent", true);
-
-        // ---- 非反射组件 (只读引用, 手写) ----
-        if (auto* mesh = registry.try_get<MeshComponent>(entity)) {
-            if (ImGui::CollapsingHeader("MeshComponent")) {
-                ImGui::Text("index range: %u .. %u  (%u indices)",
-                            mesh->index_start, mesh->index_start + mesh->index_count,
-                            mesh->index_count);
-                ImGui::Text("triangle count: %u", mesh->index_count / 3);
-            }
-        }
-
-        if (auto* material = registry.try_get<MaterialComponent>(entity)) {
-            if (ImGui::CollapsingHeader("MaterialComponent")) {
-                ImGui::Text("material index: %d", material->material_index);
-                const bool transparent = registry.all_of<TransparentTag>(entity);
-                ImGui::Text("pass: %s", transparent ? "forward (transparent)" : "deferred (opaque)");
-            }
-        }
 
         ImGui::TextDisabled("entity id: %u", static_cast<uint32_t>(entity));
         ImGui::PopID();
     }
 
-    void UIPass::buildTextureSlots(entt::entity entity) {
+    void UIPass::buildSubMeshList(entt::entity entity) {
         auto& registry = m_render_scene->registry();
 
-        // 贴图槽已并入 PBRMaterialComponent, 与材质参数同面板显示。
-        auto* pbr = registry.try_get<PBRMaterialComponent>(entity);
-        if (!pbr) {
+        auto* sm = registry.try_get<StaticMeshComponent>(entity);
+        if (!sm || sm->submeshes.empty()) {
             return;
         }
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Textures (改路径后点 Load 生效)");
-        ImGui::TextDisabled("  material index: %d", 
-            (registry.try_get<MaterialComponent>(entity) 
-                ? registry.try_get<MaterialComponent>(entity)->material_index : -1));
+        const size_t count = sm->submeshes.size();
+        char header[128];
+        std::snprintf(header, sizeof(header), "SubMeshes (%zu mesh%s)", count,
+                      count == 1 ? "" : "es");
 
-        // 槽位定义: 名称 + 组件字段指针 + descriptor 槽位序号
-        struct SlotDef {
-            const char*  label;
-            std::string* path;
-            uint32_t     index;
-        };
-        SlotDef defs[] = {
-            {"Base Color",         &pbr->base_color_texture,         0},
-            {"Metallic-Roughness", &pbr->metallic_roughness_texture, 1},
-            {"Normal",             &pbr->normal_texture,             2},
-            {"Occlusion",          &pbr->occlusion_texture,          3},
-            {"Emissive",           &pbr->emissive_texture,           4},
-        };
+        if (!ImGui::CollapsingHeader(header)) {
+            return;
+        }
 
-        // 输入缓冲: 每个实体一份 (用实体 id 做静态映射不现实, 用 ImGui ID 栈隔离即可)
-        static char buffers[5][256] = {};
+        ImGui::TextDisabled("  %zu submesh(es), each with its own transform + material", count);
 
-        for (int i = 0; i < 5; ++i) {
-            SlotDef& def = defs[i];
+        for (size_t i = 0; i < count; ++i) {
+            SubMesh& sub = sm->submeshes[i];
 
-            if (std::strncmp(buffers[i], def.path->c_str(), sizeof(buffers[i]) - 1) != 0) {
-                std::snprintf(buffers[i], sizeof(buffers[i]), "%s", def.path->c_str());
-            }
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Separator();
 
-            ImGui::PushID(i);
-            ImGui::Text("%s", def.label);
-            ImGui::SetNextItemWidth(-200.0f);
-            if (ImGui::InputText("##path", buffers[i], IM_ARRAYSIZE(buffers[i]))) {
-                *def.path = buffers[i];
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("...")) {
-                const std::string picked =
-                    openFileDialog(def.label, FileFilters::Image(), "png");
-                if (!picked.empty()) {
-                    *def.path = toProjectRelative(picked);
-                    std::snprintf(buffers[i], sizeof(buffers[i]), "%s", def.path->c_str());
-                }
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("浏览贴图文件");
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Load")) {
-                // 材质独立化 (被多个实体共用的材质会深拷贝), 再换绑贴图。
-                // 模型实体可能有多个 submesh, 全部替换。
-                const int32_t mat_index = m_render_resource->ensureEntityMaterial(entity);
+            char title[64];
+            std::snprintf(title, sizeof(title), "SubMesh #%zu", i);
+            if (ImGui::TreeNode(title)) {
+                // ---- 几何信息 ----
+                ImGui::Text("index range: %u .. %u  (%u indices)",
+                            sub.index_start, sub.index_start + sub.index_count,
+                            sub.index_count);
+                ImGui::Text("triangle count: %u", sub.index_count / 3);
+                ImGui::Text("material index: %d", sub.material.material_index);
 
-                bool any_ok = false;
-                if (mat_index >= 0) {
-                    any_ok = m_render_resource->setMaterialTexture(mat_index, def.index,
-                                                                   *def.path);
-                }
-                if (auto* submesh = registry.try_get<SubMeshComponent>(entity)) {
-                    for (auto& entry : submesh->entries) {
-                        if (entry.material_index >= 0 && entry.material_index != mat_index) {
-                            if (m_render_resource->setMaterialTexture(entry.material_index,
-                                                                     def.index, *def.path)) {
-                                any_ok = true;
+                // ---- 子网格变换 ----
+                if (ImGui::TreeNode("Transform (submesh local)")) {
+                    glm::mat4& m = sub.local_transform;
+                    // 平移 = 第 3 列 xyz
+                    float pos[3] = {m[3].x, m[3].y, m[3].z};
+                    if (ImGui::DragFloat3("position", pos, 0.01f)) {
+                        m[3].x = pos[0]; m[3].y = pos[1]; m[3].z = pos[2];
+                    }
+                    // 缩放 = 各列长度
+                    float scl[3] = {
+                        glm::length(glm::vec3(m[0])),
+                        glm::length(glm::vec3(m[1])),
+                        glm::length(glm::vec3(m[2]))
+                    };
+                    if (ImGui::DragFloat3("scale", scl, 0.01f, 0.01f)) {
+                        for (int c = 0; c < 3; ++c) {
+                            const float len = glm::length(glm::vec3(m[c]));
+                            if (len > 1e-6f) {
+                                const float s = scl[c] / len;
+                                m[c].x *= s; m[c].y *= s; m[c].z *= s;
                             }
                         }
                     }
+                    ImGui::TreePop();
                 }
 
-                m_scene_status = any_ok
-                                     ? (std::string("Texture ") + def.label + " -> " + *def.path)
-                                     : (std::string("Texture load failed: ") + *def.path);
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Clear")) {
-                *def.path = "";
-                std::snprintf(buffers[i], sizeof(buffers[i]), "%s", "");
-                const auto* m2 = registry.try_get<MaterialComponent>(entity);
-                if (m2 && m2->material_index >= 0) {
-                    m_render_resource->setMaterialTexture(m2->material_index, def.index, "");
+                // ---- 材质 (内嵌, 每个 submesh 独立) ----
+                if (ImGui::TreeNode("Material")) {
+                    PBRMaterialComponent& pbr = sub.material;
+
+                    ImGui::ColorEdit4("base color", &pbr.base_color_factor.x);
+                    ImGui::ColorEdit3("emissive", &pbr.emissive_factor.x);
+                    ImGui::DragFloat("metallic", &pbr.metallic_factor, 0.01f, 0.0f, 1.0f);
+                    ImGui::DragFloat("roughness", &pbr.roughness_factor, 0.01f, 0.0f, 1.0f);
+                    ImGui::DragFloat("normal scale", &pbr.normal_scale, 0.01f, 0.0f, 4.0f);
+                    ImGui::DragFloat("occlusion", &pbr.occlusion_strength, 0.01f, 0.0f, 1.0f);
+                    ImGui::DragFloat("alpha cutoff", &pbr.alpha_cutoff, 0.01f, 0.0f, 1.0f);
+                    ImGui::Checkbox("double sided", &pbr.double_sided);
+
+                    // 贴图槽 (每个 submesh 独立)
+                    ImGui::Separator();
+                    ImGui::TextDisabled("Textures");
+
+                    struct SlotRow {
+                        const char* label;
+                        std::string* path;
+                        uint32_t slot;
+                    };
+                    SlotRow rows[5] = {
+                        {"base color", &pbr.base_color_texture, 0},
+                        {"metallic-roughness", &pbr.metallic_roughness_texture, 1},
+                        {"normal", &pbr.normal_texture, 2},
+                        {"occlusion", &pbr.occlusion_texture, 3},
+                        {"emissive", &pbr.emissive_texture, 4},
+                    };
+                    for (uint32_t r = 0; r < 5; ++r) {
+                        SlotRow& row = rows[r];
+                        if (ImGui::TreeNode(row.label)) {
+                            char buf[256];
+                            std::snprintf(buf, sizeof(buf), "%s", row.path->c_str());
+                            if (ImGui::InputText("path", buf, sizeof(buf))) {
+                                *row.path = buf;
+                            }
+                            ImGui::SameLine();
+                            std::string btn_id = "Browse##" + std::to_string(r);
+                            if (ImGui::Button(btn_id.c_str())) {
+                                const std::string picked =
+                                    openFileDialog("选择贴图", FileFilters::Image(), "png");
+                                if (!picked.empty()) {
+                                    *row.path = toProjectRelative(picked);
+                                }
+                            }
+                            std::string load_id = "Load##" + std::to_string(r);
+                            if (ImGui::Button(load_id.c_str()) && pbr.material_index >= 0) {
+                                m_render_resource->setMaterialTexture(pbr.material_index,
+                                                                      row.slot, *row.path);
+                            }
+                            ImGui::TreePop();
+                        }
+                    }
+
+                    ImGui::TreePop();
                 }
+
+                ImGui::TreePop();
             }
             ImGui::PopID();
         }
@@ -1415,26 +1422,15 @@ namespace Coconut {
             if (auto* p = registry.try_get<AmbientLightComponent>(entity)) {
                 ReflectionImGui::drawFields(component_type, p, component_type, default_open);
             }
-        } else if (std::strcmp(component_type, "PBRMaterialComponent") == 0) {
-            if (auto* p = registry.try_get<PBRMaterialComponent>(entity)) {
-                // 材质参数 + 贴图槽合并显示在同一面板。
-                // 跳过 *_texture 路径字段: 它们由 buildTextureSlots 用带 Load 按钮的
-                // 专用 UI 展示, 避免反射自动生成的 InputText 重复。
-                ReflectionImGui::drawFields(component_type, p, component_type, default_open,
-                                            [this, entity]() { buildTextureSlots(entity); },
-                                            "_texture");
-            }
         } else if (std::strcmp(component_type, "VisibilityComponent") == 0) {
             if (auto* p = registry.try_get<VisibilityComponent>(entity)) {
                 ReflectionImGui::drawFields(component_type, p, component_type, default_open);
             }
         } else if (std::strcmp(component_type, "StaticMeshComponent") == 0) {
             if (auto* p = registry.try_get<StaticMeshComponent>(entity)) {
-                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
-            }
-        } else if (std::strcmp(component_type, "TextureRefComponent") == 0) {
-            if (auto* p = registry.try_get<TextureRefComponent>(entity)) {
-                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+                // 反射显示配方字段, 面板内追加 submesh 列表 (每个含可编辑材质)
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open,
+                                            [this, entity]() { buildSubMeshList(entity); });
             }
         } else if (std::strcmp(component_type, "ReflectionTestComponent") == 0) {
             if (auto* p = registry.try_get<ReflectionTestComponent>(entity)) {
@@ -1502,6 +1498,8 @@ namespace Coconut {
     }
 
 }  // namespace Coconut
+
+
 
 
 

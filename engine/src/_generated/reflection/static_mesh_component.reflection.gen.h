@@ -33,11 +33,6 @@ namespace TypeFieldReflectionOparator{
         static void set_source_path(void* instance, void* field_value){ static_cast<StaticMeshComponent*>(instance)->source_path = *static_cast<std::string*>(field_value);}
         static void* get_source_path(void* instance){ return static_cast<void*>(&(static_cast<StaticMeshComponent*>(instance)->source_path));}
         static bool isArray_source_path(){ return false; }
-        static const char* getFieldName_submesh_index(){ return "submesh_index";}
-        static const char* getFieldTypeName_submesh_index(){ return "int32_t";}
-        static void set_submesh_index(void* instance, void* field_value){ static_cast<StaticMeshComponent*>(instance)->submesh_index = *static_cast<int32_t*>(field_value);}
-        static void* get_submesh_index(void* instance){ return static_cast<void*>(&(static_cast<StaticMeshComponent*>(instance)->submesh_index));}
-        static bool isArray_submesh_index(){ return false; }
         static const char* getFieldName_primitive_type(){ return "primitive_type";}
         static const char* getFieldTypeName_primitive_type(){ return "uint32_t";}
         static void set_primitive_type(void* instance, void* field_value){ static_cast<StaticMeshComponent*>(instance)->primitive_type = *static_cast<uint32_t*>(field_value);}
@@ -87,14 +82,6 @@ namespace TypeFieldReflectionOparator{
             &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::getFieldTypeName_source_path,
             &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::isArray_source_path);
         REGISTER_FIELD_TO_MAP("StaticMeshComponent", field_function_tuple_source_path);
-        FieldFunctionTuple* field_function_tuple_submesh_index=new FieldFunctionTuple(
-            &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::set_submesh_index,
-            &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::get_submesh_index,
-            &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::getClassName,
-            &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::getFieldName_submesh_index,
-            &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::getFieldTypeName_submesh_index,
-            &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::isArray_submesh_index);
-        REGISTER_FIELD_TO_MAP("StaticMeshComponent", field_function_tuple_submesh_index);
         FieldFunctionTuple* field_function_tuple_primitive_type=new FieldFunctionTuple(
             &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::set_primitive_type,
             &TypeFieldReflectionOparator::TypeStaticMeshComponentOperator::get_primitive_type,

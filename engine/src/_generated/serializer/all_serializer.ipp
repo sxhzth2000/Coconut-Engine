@@ -247,6 +247,7 @@ namespace Coconut{
     Json Serializer::write(const PBRMaterialComponent& instance){
         Json ret_context = Json::object();
         
+        ret_context["material_index"] = Serializer::write(instance.material_index);
         ret_context["base_color_factor"] = Serializer::write(instance.base_color_factor);
         ret_context["emissive_factor"] = Serializer::write(instance.emissive_factor);
         ret_context["metallic_factor"] = Serializer::write(instance.metallic_factor);
@@ -269,6 +270,9 @@ namespace Coconut{
     PBRMaterialComponent& Serializer::read(const Json& json_context, PBRMaterialComponent& instance){
         assert(json_context.is_object());
         
+        if(!json_context["material_index"].is_null()){
+            Serializer::read(json_context["material_index"], instance.material_index);
+        }
         if(!json_context["base_color_factor"].is_null()){
             Serializer::read(json_context["base_color_factor"], instance.base_color_factor);
         }
@@ -385,7 +389,6 @@ namespace Coconut{
         
         ret_context["source"] = Serializer::write(instance.source);
         ret_context["source_path"] = Serializer::write(instance.source_path);
-        ret_context["submesh_index"] = Serializer::write(instance.submesh_index);
         ret_context["primitive_type"] = Serializer::write(instance.primitive_type);
         ret_context["primitive_half_extents"] = Serializer::write(instance.primitive_half_extents);
         ret_context["primitive_radius"] = Serializer::write(instance.primitive_radius);
@@ -402,9 +405,6 @@ namespace Coconut{
         }
         if(!json_context["source_path"].is_null()){
             Serializer::read(json_context["source_path"], instance.source_path);
-        }
-        if(!json_context["submesh_index"].is_null()){
-            Serializer::read(json_context["submesh_index"], instance.submesh_index);
         }
         if(!json_context["primitive_type"].is_null()){
             Serializer::read(json_context["primitive_type"], instance.primitive_type);

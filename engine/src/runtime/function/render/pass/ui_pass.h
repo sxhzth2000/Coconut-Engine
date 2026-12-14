@@ -122,8 +122,8 @@ namespace Coconut {
         // 单个实体的组件编辑区
         void buildEntityComponents(entt::entity entity);
 
-        // 纹理槽编辑区 (每个实体可独立换 5 个 PBR 贴图)
-        void buildTextureSlots(entt::entity entity);
+        // StaticMesh 面板内展开显示所有 submesh (每个含变换 + 可编辑材质/贴图)
+        void buildSubMeshList(entt::entity entity);
 
         // 首次运行 (无 imgui.ini) 时建立默认停靠布局;
         // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。

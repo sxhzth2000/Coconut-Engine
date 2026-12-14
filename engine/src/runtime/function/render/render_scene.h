@@ -40,10 +40,6 @@ namespace Coconut {
         // 清空所有实体
         void clear();
 
-        // 从 glTF 场景数据构建实体。
-        // 每个 submesh 一个实体, 携带 Transform/Mesh/Material/Name/PBRMaterial 组件。
-        void buildFromSceneData(const SceneData& scene);
-
         // ---------------------------------------------------------------------
         // 运行时编辑
         // ---------------------------------------------------------------------
@@ -62,20 +58,8 @@ namespace Coconut {
         // 移除实体
         void removeEntity(entt::entity entity);
 
-        // 给实体绑定网格 + 材质 (决定它在哪个 pass 绘制)
-        //   material_index 为 -1 时不写 MaterialComponent
-        void assignMesh(entt::entity entity, uint32_t index_start, uint32_t index_count,
-                        int32_t mesh_index, int32_t material_index);
-
         // 设置实体可见性
         void setVisible(entt::entity entity, bool visible);
-
-        // 给实体附加材质组件 (内置图元用)
-        void attachMaterial(entt::entity entity, int32_t material_index,
-                            const glm::vec4& base_color, float metallic, float roughness);
-
-        // 重建材质索引 -> 实体 的映射 (增删实体后调用)
-        void rebuildMaterialMap();
 
         // ---------------------------------------------------------------------
         // 场景级实体 (相机 / 灯光)
@@ -111,24 +95,14 @@ namespace Coconut {
                               std::vector<RenderDrawCall>& opaque_draw_calls,
                               std::vector<RenderDrawCall>& transparent_draw_calls) const;
 
-        // 取某个材质的 GPU uniform 数据 (供 ImGui 编辑后回写)
-        PBRMaterialComponent* findMaterialComponent(int32_t material_index);
-        const PBRMaterialComponent* findMaterialComponent(int32_t material_index) const;
-
         entt::registry& registry() { return m_registry; }
         const entt::registry& registry() const { return m_registry; }
 
-        // 实体统计
-        size_t entityCount() const { return m_registry.view<MeshComponent>().size(); }
-
-        // 材质索引 -> 实体 的映射 (材质是共享的, 这里记录首次出现的实体)
-        const std::vector<entt::entity>& materialEntities() const { return m_material_entities; }
+        // 实体统计 (带几何的实体数)
+        size_t entityCount() const { return m_registry.view<StaticMeshComponent>().size(); }
 
     private:
         entt::registry m_registry;
-
-        // material_index -> 实体 (用于在 ImGui 中按材质编辑)
-        std::vector<entt::entity> m_material_entities;
 
         // 场景级实体
         entt::entity m_camera_entity{entt::null};

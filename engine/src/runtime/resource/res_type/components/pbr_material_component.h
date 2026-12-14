@@ -20,6 +20,10 @@ namespace Coconut {
     {
         REFLECTION_BODY(PBRMaterialComponent);
     public:
+        // GPU 材质数组索引 (指向 RenderResource._materials)。
+        // 渲染时用这个索引绑定 descriptor; -1 表示未绑定。
+        int32_t material_index{-1};
+
         // ---- PBR 参数 (对应 GPU uniform) ----
         glm::vec4 base_color_factor{1.0f};
         glm::vec3 emissive_factor{0.0f};

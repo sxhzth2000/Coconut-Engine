@@ -18,6 +18,5 @@
 #include "pbr_material_component.h"
 #include "scene_order_component.h"
 #include "static_mesh_component.h"
-#include "submesh_component.h"
 #include "texture_ref_component.h"
 #include "reflection_test_component.h"  // 反射 UI 可视化验证组件

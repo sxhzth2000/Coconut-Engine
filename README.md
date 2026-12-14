@@ -6,9 +6,11 @@
 
 - **延迟渲染**：单 render pass 三 subpass（G-Buffer → 延迟光照 → 前向透明），支持 PBR 材质
 - **IBL 环境光照**：EXR/HDR 环境贴图（OpenEXR 解码），间接漫反射 + 镜面反射，equirect 采样
-- **ECS 场景**：基于 EnTT，实体/组件/系统分离，运行时增删实体即时生效
-- **运行时场景编辑**：ImGui 停靠界面（布局持久化到 `imgui.ini`），实体列表、组件检查器、几何/材质/灯光编辑
-- **可换纹理**：材质面板内直接指定 5 个 PBR 贴图槽位（base color / MR / normal / occlusion / emissive），自动创建专属材质避免影响其他实体
+- **ECS 场景**：实体只有 Name / Transform / StaticMesh 三个组件；StaticMesh 内嵌
+  多个 SubMesh，每个 SubMesh 有自己的局部变换与材质（PBR 参数 + 贴图）
+- **运行时场景编辑**：ImGui 停靠界面（布局持久化到 `imgui.ini`），组件检查器中
+  展开 StaticMesh 的 SubMeshes 列表，逐个编辑变换与材质
+- **可换纹理**：每个 SubMesh 独立指定 5 个 PBR 贴图槽位（base color / MR / normal / occlusion / emissive）
 - **文件拖放 & 浏览**：拖文件进窗口自动按类型分流（模型 / EXR / 场景 / 贴图）；各处路径输入框带 `...` 按钮调用系统文件对话框
 - **场景持久化**：`.cscene`（JSON）存组件与几何来源配方，`.casset`（二进制）存网格/贴图，保存/加载/重启恢复
 - **资源系统**：glTF/glb 导入、运行时缓存、内置图元（Cube/Sphere/Plane/Cylinder/Capsule）
@@ -66,21 +68,18 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 - 组件是 POD（`res_type/components/`），系统遍历 `registry.view<T...>()` 批量处理
 - 每帧 `collectDrawCalls()` 从 ECS 收集绘制列表，替代静态 glTF 遍历
 
-### 换纹理（实体级材质独立化）
+### 换纹理（SubMesh 内嵌材质）
 
-- **贴图槽内置于 `PBRMaterialComponent`**：5 个 `std::string` 路径字段与 PBR 参数
-  同属一个组件，UI 中合并成一个 Material 面板（参数在上、Textures 区在下）
-- UI 里改路径 → 点 `Load`：
-  1. `ensureEntityMaterial(entity)`：若材质被多个实体共用，深拷贝出**专属材质**
-     （重新分配 uniform buffer，descriptor 置空），并把实体与 `SubMeshEntry`
-     都指向新材质索引
-  2. `setMaterialTexture(mat, slot, path)`：加载图片 → 上传 GPU →
-     换绑对应 `vk::ImageView`；旧 descriptor set 入延迟销毁队列
-  3. 下一帧 `refreshMaterialDescriptors()` 重建 descriptor，新贴图生效
-- 模型实体（多 submesh）换纹理时遍历所有 `SubMeshComponent::entries` 的材质，全部应用
-- 空的路径 = 恢复默认贴图（白/黑/平面法线）
-- 反射 UI 通过 `drawFields(..., skip_suffix="_texture")` 跳过这些路径字段，
-  由 `buildTextureSlots()` 提供带按钮的专用控件，避免重复显示
+材质不再作为独立组件挂在实体上，而是**内嵌在每个 SubMesh 里**，因此每个子网格
+可以独立设置材质参数与贴图，互不影响。
+
+- UI 中选中实体 → `StaticMeshComponent` 面板 → `SubMeshes (N meshes)`：
+  展开每个子网格，各有独立的 Transform / Material 编辑区
+- Material 区可改：base color / emissive / metallic / roughness / normal scale /
+  occlusion / alpha cutoff / double sided，以及 5 个贴图槽
+- 贴图：输入路径或点 Browse → Load，`setMaterialTexture()` 加载图片 → 上传 GPU →
+  换绑 `vk::ImageView` → 下一帧 `refreshMaterialDescriptors()` 重建 descriptor 生效
+- 空路径 = 默认贴图（白/黑/平面法线）
 
 ### 场景序列化（纹理 + 环境贴图）
 
@@ -88,27 +87,29 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 
 | 内容 | 序列化 |
 |---|---|
-| 实体组件（Transform / Mesh / PBR 参数 / StaticMesh 配方…） | ✅ |
-| **PBR 贴图路径**（5 个 `*_texture` 字段） | ✅ 存文件路径，加载时经 `applyTextureSlotsFromComponents()` 重新加载到 GPU |
+| 实体组件（Transform / StaticMesh 配方 + submeshes…） | ✅ |
+| **每个 SubMesh 的材质参数与贴图路径** | ✅ 内嵌在 StaticMeshComponent 的 `submeshes[]` 里保存，加载时重新应用到 GPU |
 | **环境贴图**（路径 + 强度） | ✅ 存到 `environment` 块，加载时恢复 |
 
-**贴图槽重新加载的时序很关键**：它必须发生在**几何重建之后**
-（`rebuildGeometryFromRecipes()` 末尾调用），因为几何重建会 `resetGpuGeometry()`
-清空材质表再重建；若在重建前就换绑贴图，会被重建覆盖。
-因此：
-- UI Load / 拖放场景：先 `requestGeometryRebuild()` 置标志
-- 下一帧 tick：`processPendingRebuild()` → `rebuildGeometryFromRecipes()`
-  （重建几何 + 换绑贴图，两者顺序正确）
-- 环境贴图恢复独立进行（与几何无关）
+**贴图重新加载的时序很关键**：必须发生在**几何重建之后**
+（`rebuildGeometryFromRecipes()` 末尾调用 `applyTextureSlotsFromComponents()`），
+因为几何重建会 `resetGpuGeometry()` 清空材质表再重建；若在重建前换绑贴图会被覆盖。
+因此 UI Load / 拖放场景先 `requestGeometryRebuild()` 置标志，下一帧 tick 才重建几何
+并重新加载贴图。环境贴图恢复独立进行（与几何无关）。
 
-`applyTextureSlotsFromComponents()` 对两种实体分别处理：
-- **内置图元**：材质在 `MaterialComponent` 上，先 `ensureEntityMaterial()` 独立化再换绑
-- **模型**：材质在 `SubMeshComponent::entries` 里（每个 submesh 一个），直接逐个换绑
+### 组件结构
 
-> **关键 bug 修复**：`RenderScene::attachMaterial()` 之前用
-> `emplace_or_replace<PBRMaterialComponent>` 覆盖整个 PBR 组件，会把反序列化
-> 恢复的贴图路径字段清空。现在改为**先 try_get 检查已有组件**，只更新材质参数、
-> 保留贴图路径字段，这样几何重建后贴图槽信息不丢失。
+实体只有 3 个核心组件：**NameComponent / TransformComponent / StaticMeshComponent**。
+
+- `StaticMeshComponent` 记录几何来源配方（内置图元参数 / 外部模型路径），
+  并内嵌 `submeshes[]`。每个 SubMesh 含：
+  - 索引范围（指向 GPU 合并缓冲）
+  - `local_transform`（子网格相对父实体的局部变换）
+  - `material`（PBRMaterialComponent：材质参数 + 5 个贴图槽路径 + material_index）
+
+旧的独立 `MeshComponent` / `MaterialComponent` / `SubMeshComponent` /
+实体级 `PBRMaterialComponent` 已移除；材质下沉到 submesh 级，每个子网格可独立编辑。
+渲染时 `draw_call.world_matrix = entity_world × submesh.local_transform`。
 
 ### ImGui 布局持久化
 
@@ -233,3 +234,4 @@ cmake --build cmake-build-debug-visual-studio
 ## 相关文档
 
 - [反射系统实现原理](反射系统实现原理.md)
+

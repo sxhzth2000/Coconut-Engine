@@ -167,7 +167,6 @@ set(CCN_SOURCE_DIR
         runtime/resource/res_type/components/pbr_material_component.h
         runtime/resource/res_type/components/scene_order_component.h
         runtime/resource/res_type/components/static_mesh_component.h
-        runtime/resource/res_type/components/submesh_component.h
         runtime/resource/res_type/components/texture_ref_component.h
         runtime/resource/res_type/components/reflection_test_component.h
 
