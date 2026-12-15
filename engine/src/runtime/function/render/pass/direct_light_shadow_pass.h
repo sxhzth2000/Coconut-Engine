@@ -16,8 +16,8 @@
 namespace Coconut {
 
     struct DirectLightShadowPassInitInfo : RenderPassInitInfo {
-        uint32_t shadow_map_width  = 2048;
-        uint32_t shadow_map_height = 2048;
+        uint32_t shadow_map_width  = 4096;
+        uint32_t shadow_map_height = 4096;
     };
 
     class DirectLightShadowPass : public RenderPass {
@@ -45,8 +45,8 @@ namespace Coconut {
         void setupDescriptorSet();
 
     private:
-        uint32_t m_shadow_map_width{2048};
-        uint32_t m_shadow_map_height{2048};
+        uint32_t m_shadow_map_width{4096};
+        uint32_t m_shadow_map_height{4096};
         bool     m_ready{false};
 
         glm::mat4 m_light_space_matrix{1.0f};

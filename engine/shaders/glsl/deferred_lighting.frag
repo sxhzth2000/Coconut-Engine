@@ -133,32 +133,60 @@ float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
         return 0.0;
     }
 
-    vec4 light_space_pos = frame.light_space_matrix * vec4(world_position, 1.0);
+    // 沿法线做少量偏移，减少自遮挡(acne)同时避免过度 peter-panning
+    float n_dot_l = max(dot(N, L), 0.0);
+    vec3 normal_offset = N * (1.0 - n_dot_l) * 0.015;
+    vec4 light_space_pos = frame.light_space_matrix * vec4(world_position + normal_offset, 1.0);
     vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
 
-    // NDC [-1,1] -> UV [0,1], Vulkan depth 已是 [0,1]
+    // NDC xy [-1,1] -> UV [0,1]; Vulkan 深度已是 [0,1]
     proj_coords.xy = proj_coords.xy * 0.5 + 0.5;
 
-    if (proj_coords.z > 1.0 ||
+    // 边界检查: 包含 z < 0 (片元在光源近平面之前)
+    if (proj_coords.z < 0.0 || proj_coords.z > 1.0 ||
         proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
         proj_coords.y < 0.0 || proj_coords.y > 1.0) {
         return 0.0;
     }
 
     float current_depth = proj_coords.z;
-    float bias = max(frame.shadow_params.x * (1.0 - dot(N, L)), frame.shadow_params.x * 0.2);
 
-    // 简单 PCF 3x3
-    float shadow = 0.0;
+    // clamp dot(N,L), 避免背光面 bias 异常放大
+    float bias = max(frame.shadow_params.x * (1.0 - n_dot_l), frame.shadow_params.x * 0.15);
+
     vec2 texel_size = 1.0 / vec2(textureSize(in_shadow_map, 0));
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            float pcf_depth = texture(in_shadow_map, proj_coords.xy + vec2(x, y) * texel_size).r;
-            shadow += (current_depth - bias > pcf_depth) ? 1.0 : 0.0;
+
+    // 透视投影下, 远处纹素覆盖的世界面积更大, 按 w 缩放偏移;
+    // 正交投影下 w = 1, 缩放因子退化为常数, 不影响结果
+    float pcf_scale = max(light_space_pos.w, 1.0) * 0.12;
+
+    // 用屏幕坐标抖动旋转采样核, 打散固定采样的规律性图案
+    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float angle = jitter * 6.2831853;
+    float c = cos(angle);
+    float s = sin(angle);
+    mat2 rot = mat2(c, -s, s, c);
+
+    // 5x5 PCF + 轻微加权，边缘更柔和
+    const float kernel[5] = float[](0.135, 0.225, 0.28, 0.225, 0.135);
+    float shadow = 0.0;
+    float weight_sum = 0.0;
+    for (int x = -2; x <= 2; ++x) {
+        for (int y = -2; y <= 2; ++y) {
+            float w = kernel[x + 2] * kernel[y + 2];
+            vec2 offset = rot * vec2(float(x), float(y)) * texel_size * pcf_scale;
+            float pcf_depth = texture(in_shadow_map, proj_coords.xy + offset).r;
+            shadow += ((current_depth - bias > pcf_depth) ? 1.0 : 0.0) * w;
+            weight_sum += w;
         }
     }
-    shadow /= 9.0;
-    return shadow;
+    shadow /= max(weight_sum, 0.0001);
+
+    // 距离阴影边界渐隐，避免硬切
+    vec2 fade_uv = smoothstep(vec2(0.0), vec2(0.05), proj_coords.xy) *
+                   (1.0 - smoothstep(vec2(0.95), vec2(1.0), proj_coords.xy));
+    float edge_fade = fade_uv.x * fade_uv.y;
+    return shadow * edge_fade;
 }
 
 // 环境 BRDF 近似 (Karis 2013, UE4 的 split-sum 简化版)

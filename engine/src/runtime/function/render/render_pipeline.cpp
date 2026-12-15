@@ -47,8 +47,8 @@ namespace Coconut {
 
         // shadow pass 依赖 storage buffer (由 MainCameraPass::initRingBuffer 创建)
         DirectLightShadowPassInitInfo shadow_init_info{};
-        shadow_init_info.shadow_map_width  = 2048;
-        shadow_init_info.shadow_map_height = 2048;
+        shadow_init_info.shadow_map_width  = 4096;
+        shadow_init_info.shadow_map_height = 4096;
         m_direct_light_shadow_pass->init(&shadow_init_info);
 
         static_cast<MainCameraPass*>(m_main_camera_pass.get())

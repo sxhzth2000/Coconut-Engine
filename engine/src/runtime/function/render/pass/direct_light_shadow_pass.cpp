@@ -215,7 +215,8 @@ namespace Coconut {
         vk::PipelineRasterizationStateCreateInfo rasterizer{};
         rasterizer.polygonMode     = vk::PolygonMode::eFill;
         rasterizer.lineWidth       = 1.0f;
-        rasterizer.cullMode        = vk::CullModeFlagBits::eNone;
+        // 剔除正面、用背面写入深度，可明显减少自阴影 acne
+        rasterizer.cullMode        = vk::CullModeFlagBits::eFront;
         rasterizer.frontFace       = vk::FrontFace::eCounterClockwise;
         rasterizer.depthBiasEnable = vk::True;
 
@@ -335,7 +336,7 @@ namespace Coconut {
         scissor.extent = vk::Extent2D{m_shadow_map_width, m_shadow_map_height};
         m_rhi->cmdSetScissor(cmd, scissor);
 
-        cmd.setDepthBias(1.5f, 0.0f, 1.5f);
+        cmd.setDepthBias(2.0f, 0.0f, 2.5f);
 
         m_rhi->cmdBindPipeline(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline);
         cmd.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eVertex, 0,

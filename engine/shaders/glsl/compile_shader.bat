@@ -11,4 +11,8 @@ C:/VulkanSDK/1.4.341.1/Bin/glslc.exe -O deferred_lighting.frag -o ../deferred_li
 REM 透明材质的前向渲染
 C:/VulkanSDK/1.4.341.1/Bin/glslc.exe -O forward_lighting.frag -o ../forward_lighting_frag.spv
 
+REM 方向光阴影 (depth-only)
+C:/VulkanSDK/1.4.341.1/Bin/glslc.exe -O direct_light_shadow.vert -o ../direct_light_shadow_vert.spv
+C:/VulkanSDK/1.4.341.1/Bin/glslc.exe -O direct_light_shadow.frag -o ../direct_light_shadow_frag.spv
+
 pause
