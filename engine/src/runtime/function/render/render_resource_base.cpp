@@ -18,11 +18,13 @@
 #include <tiny_gltf.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -177,6 +179,18 @@ namespace Coconut {
             }
 
             return transform;
+        }
+
+        // ---------------------------------------------------------------------
+        // 矩阵的均匀缩放 (三个基向量长度的平均值)。
+        // 用于识别 Sketchfab 等导出的 glTF 根节点上残留的单位换算缩放。
+        // ---------------------------------------------------------------------
+        float getUniformScale(const glm::mat4& m) {
+            const float sx      = glm::length(glm::vec3(m[0]));
+            const float sy      = glm::length(glm::vec3(m[1]));
+            const float sz      = glm::length(glm::vec3(m[2]));
+            const float average = (sx + sy + sz) / 3.0f;
+            return (std::isfinite(average) && average > 1e-6f) ? average : 1.0f;
         }
 
         // ---------------------------------------------------------------------
@@ -446,8 +460,13 @@ namespace Coconut {
         // ---------------------------------------------------------------------
         // 节点 / 网格
         // ---------------------------------------------------------------------
-        auto appendMesh = [&](const tinygltf::Mesh& gltf_mesh, const glm::mat4& world_transform) {
+        auto appendMesh = [&](const tinygltf::Mesh& gltf_mesh, const glm::mat4& world_transform,
+                              float import_scale) {
             StaticMeshData mesh_data;
+
+            // 去掉导入时归一化掉的那部分单位换算缩放 (见下方 "导入缩放归一化")。
+            // 矩阵除以均匀缩放等价于左乘 scale(1/s), 只影响长度, 不改变旋转。
+            const glm::mat4 node_world = world_transform / import_scale;
 
             auto vertices = std::make_shared<std::vector<MeshVertexData>>();
             auto indices  = std::make_shared<std::vector<uint32_t>>();
@@ -573,7 +592,7 @@ namespace Coconut {
                     (primitive.material >= 0 && primitive.material < static_cast<int>(scene.materials.size()))
                         ? primitive.material
                         : -1;
-                submesh.model_matrix = world_transform;
+                submesh.model_matrix = node_world;
 
                 mesh_data.m_submeshes.push_back(submesh);
             }
@@ -584,15 +603,17 @@ namespace Coconut {
 
             mesh_data.m_vertex_buffer_data   = vertices;
             mesh_data.m_index_buffer_data    = indices;
-            mesh_data.m_local_transform      = world_transform;
+            mesh_data.m_local_transform      = node_world;
 
             scene.meshes.push_back(std::move(mesh_data));
         };
 
         // ---------------------------------------------------------------------
-        // 从场景根节点开始递归, 累积世界变换
+        // 先收集所有 (mesh, 世界变换) 实例, 再统一决定导入缩放。
         // ---------------------------------------------------------------------
-        std::function<void(int, const glm::mat4&)> processNode =
+        std::vector<std::pair<int, glm::mat4>> mesh_instances;
+
+        std::function<void(int, const glm::mat4&)> collectNode =
             [&](int node_index, const glm::mat4& parent_transform) {
                 if (node_index < 0 || node_index >= static_cast<int>(model.nodes.size())) {
                     return;
@@ -603,11 +624,11 @@ namespace Coconut {
                 const glm::mat4 world_transform = parent_transform * getNodeLocalTransform(node);
 
                 if (node.mesh >= 0 && node.mesh < static_cast<int>(model.meshes.size())) {
-                    appendMesh(model.meshes[node.mesh], world_transform);
+                    mesh_instances.emplace_back(node.mesh, world_transform);
                 }
 
                 for (int child : node.children) {
-                    processNode(child, world_transform);
+                    collectNode(child, world_transform);
                 }
             };
 
@@ -618,7 +639,39 @@ namespace Coconut {
 
         if (scene_index < static_cast<int>(model.scenes.size())) {
             for (int node_index : model.scenes[scene_index].nodes) {
-                processNode(node_index, glm::mat4(1.0f));
+                collectNode(node_index, glm::mat4(1.0f));
+            }
+
+            // 导入缩放归一化。
+            // Sketchfab 等工具导出的 glTF 常把单位换算 (FBX 的 0.01) 留在节点上,
+            // 而顶点其实已经烘焙成米制世界坐标; 照搬会让整车缩小 100 倍。
+            // 这里取所有 mesh 世界缩放的"中位数", 只当归一化量级像单位换算
+            // (0.01 / 100 这种) 时才除掉, 模型自身的设计缩放 (0.5x / 2x) 保持原样。
+            float import_scale = 1.0f;
+            if (!mesh_instances.empty()) {
+                std::vector<float> scales;
+                scales.reserve(mesh_instances.size());
+                for (const auto& instance : mesh_instances) {
+                    scales.push_back(getUniformScale(instance.second));
+                }
+
+                const size_t middle = scales.size() / 2;
+                std::nth_element(scales.begin(), scales.begin() + middle, scales.end());
+                const float median_scale = scales[middle];
+
+                if (median_scale > 1e-3f && (median_scale < 0.1f || median_scale > 10.0f)) {
+                    import_scale = median_scale;
+                }
+            }
+
+            if (std::abs(import_scale - 1.0f) > 1e-4f) {
+                LOG_WARN("loadScene {}: imported scale {:.4f} normalized to 1 "
+                         "(mesh vertices are assumed to be authored in world units)",
+                         resolved_path, import_scale);
+            }
+
+            for (const auto& [mesh_index, world] : mesh_instances) {
+                appendMesh(model.meshes[mesh_index], world, import_scale);
             }
 
             // 记录节点层级信息 (供后续 ECS/场景图使用)

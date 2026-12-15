@@ -59,7 +59,7 @@ namespace Coconut {
                 SceneEnvironmentSettings env;
                 if (SceneSerializer::load(k_default_scene,
                                           render_resource->m_global_render_resource._render_scene,
-                                          nullptr, &error, &env)) {
+                                          &error, &env)) {
                     LOG_INFO("Restored saved scene from '{}'", k_default_scene);
                 } else {
                     LOG_WARN("Failed to restore saved scene ({}), keeping default entities", error);

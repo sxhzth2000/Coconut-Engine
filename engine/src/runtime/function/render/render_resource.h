@@ -119,24 +119,11 @@ namespace Coconut {
 
     class RenderResource : public RenderResourceBase {
     public:
-        // 加载场景并创建全部 GPU 资源 (顶点/索引缓冲, 贴图, 材质 UBO, 全局 storage buffer)
-        //   asset_manager 非空时走资源系统 (缓存 + .casset 二进制),
-        //   为空时回退到直接解析源文件。
-        void initialize(RHI* rhi, const std::string& scene_file,
-                        ResourceManager* asset_manager = nullptr);
-
         // 初始化空场景: 不加载任何模型, 但创建全部 GPU 资源与默认相机/灯光实体。
         // 用于"启动时无模型"或加载 .cscene 前的基础设施准备。
         void initializeEmpty(RHI* rhi);
         // 用已保存的 m_rhi 初始化空场景 (UI Load 用)
         void initializeEmpty();
-
-        // 场景反序列化前的几何准备:
-        // .cscene 只存组件的 index_start/index_count, 不存顶点数据。
-        // 加载场景前必须先按 asset_reference 重建 GPU 几何, 否则组件指向空 buffer。
-        // 使用 initialize() 时保存的 m_rhi, 无需外部传入。
-        void prepareGeometryForSceneLoad(const std::string& model_path,
-                                         ResourceManager* asset_manager);
 
         // 按场景实体的 StaticMeshComponent 配方重建全部几何。
         // 遍历 scene registry 中所有几何实体, 清空 GPU 后逐个 append,
@@ -154,7 +141,7 @@ namespace Coconut {
         // 供 rebuildGeometryFromRecipes 使用 (实体句柄必须保持有效)。
         void resetGpuGeometry();
 
-        // 释放 initialize() 创建的全部 GPU 资源。
+        // 释放 initializeEmpty() 创建的全部 GPU 资源。
         // 必须在 RHI 销毁 (device 仍在) 之前调用。
         // 可重复调用, 内部会把句柄置空。
         void destroy();
@@ -188,6 +175,11 @@ namespace Coconut {
             int32_t occlusion_texture{-1};
             int32_t emissive_texture{-1};
             glm::vec4 base_color{0.8f};   // glTF 材质的基础色, 供 UI 组件显示
+
+            // 该 submesh 所属 glTF 节点的世界变换 (顶点本身是节点局部坐标)。
+            // 必须一路带到 SubMesh.local_transform, 否则车轮/指针这类
+            // 带自身 TRS 的节点会全部堆到模型原点那一份姿态上。
+            glm::mat4 local_transform{1.0f};
 
             // 导入材质的透明属性。必须复制进 PBRMaterialComponent, 否则
             // syncMaterials() 每帧都会用它把 GPU uniform 覆盖回 OPAQUE。

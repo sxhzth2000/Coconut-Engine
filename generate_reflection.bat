@@ -6,7 +6,9 @@ rem 运行 meta_parser 重新生成 _generated/ 下的反射 + 序列化代码�
 rem 当带 REFLECTION_TYPE / CLASS / META 注解的头文件变化后运行本脚本。
 rem ============================================================================
 setlocal
-set ROOT=%~dp0..
+rem Bat is in repo root; resolve ROOT to this directory (without trailing slash).
+set ROOT=%~dp0
+if "%ROOT:~-1%"=="\" set ROOT=%ROOT:~0,-1%
 set PARSER=%ROOT%\engine\src\meta_parser
 set EXE=%ROOT%\bin\CoconutMetaParser.exe
 set DLL=%PARSER%\3rd_party\LLVM\bin\x64\libclang.dll

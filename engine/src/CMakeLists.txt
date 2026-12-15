@@ -26,7 +26,7 @@ target_include_directories(entt INTERFACE ${CMAKE_SOURCE_DIR}/engine/3rdparty)
 # nlohmann/json (vendored header-only at engine/3rdparty/json)
 #
 # 用于场景/配置的文本序列化 (组件存盘、资源清单)。
-# 二进制网格数据走 .casset, JSON 只存可读的元数据。
+# 网格/贴图数据直接从 glTF/GLB 源文件读取, 不再生成中间缓存文件。
 # -----------------------------------------------------------------------------
 add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE
@@ -143,10 +143,7 @@ set(CCN_SOURCE_DIR
         #       RenderScene 在 function/render/render_scene.*
         #       (旧的 function/ecs/ 目录已废弃)
 
-        # 资源管理 (asset_manager/): 二进制格式 / 序列化 / 导入 / 缓存 / 异步 / 热重载
-        runtime/resource/asset_manager/asset_format.h
-        runtime/resource/asset_manager/asset_serializer.cpp
-        runtime/resource/asset_manager/asset_serializer.h
+        # 资源管理 (asset_manager/): glTF/GLB 导入 / 内存缓存 / 异步 / 热重载
         runtime/resource/asset_manager/asset_manager.cpp
         runtime/resource/asset_manager/asset_manager.h
         runtime/resource/asset_manager/gltf_importer.cpp
@@ -275,23 +272,6 @@ else()
     message(WARNING "glslc not found: using the prebuilt SPIR-V files in engine/shaders")
 endif()
 
-# -----------------------------------------------------------------------------
-# 运行时资源复制到构建目录
-#
-# 把 engine/assert (模型/贴图/.casset/场景) 与 engine/shaders (SPIR-V)
-# 整体复制到 ${CMAKE_BINARY_DIR}, 这样运行时统一使用相对路径:
-#   assert/xxx.gltf  /  shaders/xxx.spv  /  assert/scene.cscene
-# 不再依赖 CWD 或 resolveAssetPath 的向上查找。
-# -----------------------------------------------------------------------------
-add_custom_target(CCNCopyAssets ALL
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/engine/assert" "${CMAKE_BINARY_DIR}/assert"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/engine/shaders" "${CMAKE_BINARY_DIR}/shaders"
-        COMMENT "Copying runtime assets (assert/, shaders/) to build directory"
-)
-
-add_dependencies(CCN CCNCopyAssets)
 
 
 add_subdirectory(runtime/editor)

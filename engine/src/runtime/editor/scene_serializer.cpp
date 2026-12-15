@@ -99,12 +99,10 @@ namespace Coconut {
     }  // namespace
 
     bool SceneSerializer::save(const RenderScene& scene, const std::string& output_path,
-                               const std::string& asset_reference,
                                const SceneEnvironmentSettings* environment) {
         json root;
-        root["version"]         = k_scene_version;
-        root["asset_reference"] = asset_reference;
-        root["entity_count"]    = scene.entityCount();
+        root["version"]      = k_scene_version;
+        root["entity_count"] = scene.entityCount();
 
         // 环境设置 (IBL 环境贴图等)
         if (environment) {
@@ -267,7 +265,7 @@ namespace Coconut {
     }
 
     bool SceneSerializer::load(const std::string& input_path, RenderScene& out_scene,
-                               std::string* out_asset_reference, std::string* out_error,
+                               std::string* out_error,
                                SceneEnvironmentSettings* out_environment) {
         std::ifstream file(resolveScenePath(input_path));
         if (!file.is_open()) {
@@ -287,10 +285,6 @@ namespace Coconut {
             return false;
         }
         file.close();
-
-        if (out_asset_reference) {
-            *out_asset_reference = root.value("asset_reference", std::string{});
-        }
 
         // 环境设置 (IBL 环境贴图等)
         if (out_environment) {
@@ -474,24 +468,6 @@ namespace Coconut {
         }
 
         LOG_INFO("SceneSerializer: loaded '{}' ({} entities)", input_path, entities.size());
-        return true;
-    }
-
-    bool SceneSerializer::readAssetReference(const std::string& input_path,
-                                             std::string& out_asset_reference) {
-        std::ifstream file(resolveScenePath(input_path));
-        if (!file.is_open()) {
-            return false;
-        }
-
-        json root;
-        try {
-            file >> root;
-        } catch (const json::exception&) {
-            return false;
-        }
-
-        out_asset_reference = root.value("asset_reference", std::string{});
         return true;
     }
 

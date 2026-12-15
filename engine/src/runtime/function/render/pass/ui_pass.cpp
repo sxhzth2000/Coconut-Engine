@@ -405,7 +405,7 @@ namespace Coconut {
                 std::snprintf(m_scene_path, sizeof(m_scene_path), "%s", path.c_str());
                 std::string error;
                 SceneEnvironmentSettings env;
-                if (SceneSerializer::load(path, *m_render_scene, nullptr, &error, &env)) {
+                if (SceneSerializer::load(path, *m_render_scene, &error, &env)) {
                     m_render_resource->requestGeometryRebuild();
                     m_render_scene->ensureSceneEntities();
 
@@ -610,8 +610,8 @@ namespace Coconut {
     // -------------------------------------------------------------------------
     // 资源系统面板
     //
-    // 展示 ResourceManager 的缓存状态: 每个资源的加载来源 (.casset 还是源文件)、
-    // 耗时、引用计数、状态, 并提供强制重载与热重载检查。
+    // 展示 ResourceManager 的加载状态: 每个资源的耗时、引用计数、状态,
+    // 并提供强制重载与热重载检查。
     // -------------------------------------------------------------------------
     void UIPass::buildAssetPanel() {
         auto asset_manager = g_runtime_global_context.m_resource_manager;
@@ -627,8 +627,7 @@ namespace Coconut {
             return;
         }
 
-        ImGui::Text("Cache hits: %u   Total loads: %u", asset_manager->cacheHits(),
-                    asset_manager->totalLoads());
+        ImGui::Text("Total loads: %u", asset_manager->totalLoads());
         ImGui::Separator();
 
         const auto records = asset_manager->getAllRecords();
@@ -639,12 +638,11 @@ namespace Coconut {
             return;
         }
 
-        if (ImGui::BeginTable("assets", 5,
+        if (ImGui::BeginTable("assets", 4,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                   ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Asset");
             ImGui::TableSetupColumn("State");
-            ImGui::TableSetupColumn("Source");
             ImGui::TableSetupColumn("Time");
             ImGui::TableSetupColumn("Refs");
             ImGui::TableHeadersRow();
@@ -677,23 +675,12 @@ namespace Coconut {
                         break;
                 }
 
-                // 来源: 二进制还是源文件
-                ImGui::TableSetColumnIndex(2);
-                if (record->state == AssetLoadState::Ready) {
-                    ImGui::TextColored(record->loaded_from_binary
-                                           ? ImVec4(0.5f, 0.85f, 1.0f, 1.0f)
-                                           : ImVec4(0.85f, 0.75f, 0.5f, 1.0f),
-                                       "%s", record->loaded_from_binary ? ".casset" : "source");
-                } else {
-                    ImGui::TextDisabled("-");
-                }
-
                 // 耗时
-                ImGui::TableSetColumnIndex(3);
+                ImGui::TableSetColumnIndex(2);
                 ImGui::Text("%.2f ms", record->load_time_ms);
 
                 // 引用计数
-                ImGui::TableSetColumnIndex(4);
+                ImGui::TableSetColumnIndex(3);
                 ImGui::Text("%u", record->ref_count);
             }
 
@@ -855,7 +842,6 @@ namespace Coconut {
         ImGui::SameLine();
         if (ImGui::Button("Save")) {
             // 几何来源已记录在每个实体的 StaticMeshComponent 配方里,
-            // asset_reference 不再用于恢复几何, 留空即可。
             // 环境贴图设置也一起存盘。
             SceneEnvironmentSettings env;
             if (m_render_resource) {
@@ -863,7 +849,7 @@ namespace Coconut {
                 env.environment_intensity = m_render_resource->environmentIntensity();
                 env.enabled = m_render_resource->hasEnvironmentMap();
             }
-            if (SceneSerializer::save(*m_render_scene, m_scene_path, {}, &env)) {
+            if (SceneSerializer::save(*m_render_scene, m_scene_path, &env)) {
                 m_scene_status = std::string("Saved: ") + m_scene_path;
             } else {
                 m_scene_status = std::string("Save failed: ") + m_scene_path;
@@ -877,7 +863,7 @@ namespace Coconut {
 
             // 1. 恢复所有实体/组件 (内部会 clear registry, 再按 JSON 重建)。
             //    包括每个几何实体的"来源配方" (StaticMeshComponent)。
-            if (!SceneSerializer::load(m_scene_path, *m_render_scene, nullptr, &error, &env)) {
+            if (!SceneSerializer::load(m_scene_path, *m_render_scene, &error, &env)) {
                 m_scene_status = std::string("Load failed: ") + error;
             } else {
                 // 2. 只恢复 CPU 组件; GPU 几何重建不能在这里做 (命令已录制,
@@ -1095,7 +1081,7 @@ namespace Coconut {
             return;
         }
 
-        // 1. 通过 AssetManager 加载 glTF (支持 .casset 缓存)
+        // 1. 通过 AssetManager 直接解析 glTF/GLB 源文件
         std::string error;
         auto scene_data = asset_manager->loadSync(path, &error);
         if (!scene_data) {
@@ -1106,7 +1092,7 @@ namespace Coconut {
 
         // 2. 追加顶点/索引到 GPU, 每个 submesh 创建材质
         if (scene_data->meshes.empty()) {
-            m_scene_status = "Load model failed: scene has no meshes (可能缓存被掏空)";
+            m_scene_status = "Load model failed: scene has no meshes";
             LOG_ERROR("UIPass::loadModel: scene has no meshes: {}", path);
             return;
         }
@@ -1130,7 +1116,9 @@ namespace Coconut {
             SubMesh entry;
             entry.index_start     = sub.index_start;
             entry.index_count     = sub.index_count;
-            entry.local_transform = glm::mat4(1.0f);
+            // glTF 节点的世界变换: 顶点是节点局部坐标, 少了这一句车轮/指针
+            // 会全部堆到模型原点 (每个 submesh 只能共用实体的那一个矩阵)。
+            entry.local_transform = sub.local_transform;
             entry.material.material_index      = sub.material_index;
             entry.material.base_color_factor   = sub.base_color;
             entry.material.metallic_factor     = 0.0f;

@@ -34,3 +34,17 @@ add_custom_command(TARGET CoconutEngine POST_BUILD
                 ${CMAKE_SOURCE_DIR}/engine/shaders
                 $<TARGET_FILE_DIR:CoconutEngine>/shaders
         COMMENT "Copying shaders to the output directory")
+
+# 把 assert (模型/贴图/环境贴图) 复制到 exe 同目录:
+# 运行时工作目录是 exe 所在目录, "assert/xxx" 和场景存档 "assert/scene.cscene"
+# 都从这里解析, 这样 exe 目录自包含, 不依赖 cwd 向上查找。
+# 用 ALL 自定义目标而不是 POST_BUILD: 只改/新增资源、不重新链接 exe 时也要能同步过去。
+# 同步逻辑在 sync_assets_to_exe.cmake: *.cscene 是运行时在 exe 目录保存的场景,
+# 从源目录同步时不允许覆盖它。
+add_custom_target(CCNAssetsToExe ALL
+        COMMAND ${CMAKE_COMMAND}
+                "-DSRC=${CMAKE_SOURCE_DIR}/engine/assert"
+                "-DDST=$<TARGET_FILE_DIR:CoconutEngine>/assert"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/sync_assets_to_exe.cmake"
+        COMMENT "Copying assets (assert/) to the executable directory")
+add_dependencies(CoconutEngine CCNAssetsToExe)

@@ -5,6 +5,8 @@
 #include "render_scene.h"
 
 #include <algorithm>
+#include <functional>
+#include <unordered_map>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -196,9 +198,50 @@ namespace Coconut {
     }
 
     void RenderScene::updateWorldTransforms() {
-        auto view = m_registry.view<TransformComponent, WorldTransformComponent>();
-        for (auto [entity, transform, world] : view.each()) {
-            world.world_matrix = transform.localMatrix();
+        // 世界矩阵 = 父链上所有 local 矩阵的乘积 (HierarchyComponent::parent)。
+        // 之前这里直接写 transform.localMatrix(), 完全忽略父子关系:
+        // 子实体会停留在父节点的局部空间, 位置/朝向全错。
+        //
+        // 记忆化递归: 每条父子链只算一次, 且与实体遍历顺序无关。
+        std::unordered_map<entt::entity, glm::mat4> world_cache;
+
+        // 环保护: 层级数据损坏时最多下探 k_max_hierarchy_depth 层
+        constexpr int k_max_hierarchy_depth = 64;
+
+        std::function<glm::mat4(entt::entity, int)> resolve_world =
+            [&](entt::entity entity, int depth) -> glm::mat4 {
+            if (depth > k_max_hierarchy_depth) {
+                LOG_WARN("updateWorldTransforms: hierarchy too deep (cycle?), entity={}",
+                         static_cast<uint32_t>(entity));
+                return glm::mat4(1.0f);
+            }
+
+            const auto cached = world_cache.find(entity);
+            if (cached != world_cache.end()) {
+                return cached->second;
+            }
+
+            glm::mat4 local(1.0f);
+            if (const auto* transform = m_registry.try_get<TransformComponent>(entity)) {
+                local = transform->localMatrix();
+            }
+
+            glm::mat4 parent_world(1.0f);
+            if (const auto* hierarchy = m_registry.try_get<HierarchyComponent>(entity)) {
+                const entt::entity parent = hierarchy->parent;
+                if (parent != entt::null && parent != entity && m_registry.valid(parent)) {
+                    parent_world = resolve_world(parent, depth + 1);
+                }
+            }
+
+            const glm::mat4 world = parent_world * local;
+            world_cache.emplace(entity, world);
+            return world;
+        };
+
+        auto view = m_registry.view<WorldTransformComponent>();
+        for (auto [entity, world] : view.each()) {
+            world.world_matrix = resolve_world(entity, 0);
         }
     }
 

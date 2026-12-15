@@ -83,43 +83,6 @@ namespace Coconut {
     }
 
 
-    void RenderResource::prepareGeometryForSceneLoad(const std::string& model_path,
-                                                     ResourceManager* asset_manager) {
-        if (!m_rhi) {
-            LOG_ERROR("RenderResource::prepareGeometryForSceneLoad: rhi is null");
-            return;
-        }
-
-        // 不能调用 initialize(): 它是一次性启动函数, 会累加 _draw_call_count、
-        // 重复追加默认贴图, 且在帧中途直接销毁正在使用的 GPU 资源。
-        //
-        // 正确路径: 先 initializeEmpty() 干净重置 (走延迟销毁), 再 appendScene()
-        // 从 index 0 追加模型几何。这样 .cscene 里保存的 index_start/material_index
-        // (基于模型从 0 开始的索引) 才能对上。
-        initializeEmpty(m_rhi);
-
-        std::shared_ptr<SceneData> scene;
-        if (asset_manager) {
-            std::string error;
-            scene = asset_manager->loadSync(model_path, &error);
-            if (!scene) {
-                LOG_ERROR("prepareGeometryForSceneLoad: loadSync failed ({}): {}", error, model_path);
-                return;
-            }
-        } else {
-            scene = std::make_shared<SceneData>(loadScene(model_path));
-        }
-
-        std::vector<AppendedSubMesh> submeshes;
-        if (!appendScene(*scene, submeshes)) {
-            LOG_ERROR("prepareGeometryForSceneLoad: appendScene failed: {}", model_path);
-            return;
-        }
-
-        LOG_INFO("RenderResource: prepared geometry for scene load from '{}' ({} submeshes)",
-                 model_path, submeshes.size());
-    }
-
     void RenderResource::processPendingRebuild(ResourceManager* asset_manager) {
         if (!m_pending_rebuild_request) {
             return;
@@ -234,7 +197,8 @@ namespace Coconut {
                     SubMesh& sub = recipe.submeshes[i];
                     sub.index_start = submeshes[i].index_start;
                     sub.index_count = submeshes[i].index_count;
-                    sub.local_transform = glm::mat4(1.0f);
+                    // 节点世界变换每次都从素材刷新 (旧存档里是单位矩阵)。
+                    sub.local_transform = submeshes[i].local_transform;
 
                     // 保留旧 submesh 的材质编辑 (若数量匹配), 否则用 glTF 默认
                     if (i < old_subs.size()) {
@@ -363,16 +327,6 @@ namespace Coconut {
         m_global_render_resource._render_scene.ensureSceneEntities();
 
         LOG_INFO("RenderResource: initialized empty scene (no models)");
-    }
-
-
-    void RenderResource::initialize(RHI* rhi, const std::string& scene_file,
-                                    ResourceManager* asset_manager) {
-        // 旧的一次性加载路径已废弃 (它依赖已删除的 RenderScene::buildFromSceneData)。
-        // 现在统一走: initializeEmpty() + SceneSerializer::load() + rebuildGeometryFromRecipes()。
-        (void)scene_file;
-        (void)asset_manager;
-        initializeEmpty(rhi);
     }
 
     Texture RenderResource::createTextureFromPixels(const unsigned char* pixels, uint32_t width,
@@ -1177,6 +1131,24 @@ namespace Coconut {
         LOG_INFO("applyTextureSlotsFromComponents: texture slots reapplied");
     }
 
+    namespace {
+        // 节点变换的合法性检查。
+        // 损坏的 glTF 节点数据 (全 0 / NaN) 直接使用会让该 submesh 塌缩成一个点,
+        // 这里退回单位矩阵。
+        bool is_usable_node_transform(const glm::mat4& m) {
+            for (int column = 0; column < 4; ++column) {
+                for (int row = 0; row < 4; ++row) {
+                    if (!std::isfinite(m[column][row])) {
+                        return false;
+                    }
+                }
+            }
+
+            const float det = glm::determinant(glm::mat3(m));
+            return std::isfinite(det) && std::abs(det) > 1e-8f;
+        }
+    }  // namespace
+
     bool RenderResource::appendScene(const SceneData& scene,
                                      std::vector<AppendedSubMesh>& out_submeshes) {
         if (!m_rhi || scene.meshes.empty()) {
@@ -1245,12 +1217,14 @@ namespace Coconut {
 
             // 每个 submesh 创建一个材质 (取 glTF 材质参数)
             if (mesh.m_submeshes.empty()) {
-                // 兜底: 旧 .casset 的 SubMeshes 段 count=0 时, 恢复出的场景
-                // 没有 submesh 信息。用一个覆盖全部索引的 submesh 代替,
-                // 保证模型至少能被绘制 (材质用默认)。
+                // 兜底: 解析结果没有 submesh 信息时, 用一个覆盖全部索引的
+                // submesh 代替, 保证模型至少能被绘制 (材质用默认)。
                 AppendedSubMesh appended{};
                 appended.index_start = local_index_offset;
                 appended.index_count = static_cast<uint32_t>(mesh.m_index_buffer_data->size());
+                appended.local_transform =
+                    is_usable_node_transform(mesh.m_local_transform) ? mesh.m_local_transform
+                                                                    : glm::mat4(1.0f);
 
                 MaterialData fallback;
                 fallback.metallic_factor  = 0.0f;
@@ -1265,6 +1239,10 @@ namespace Coconut {
                     AppendedSubMesh appended{};
                     appended.index_start = local_index_offset + sub.index_start;
                     appended.index_count = sub.index_count;
+                    // 节点世界变换: 顶点是节点局部坐标, 必须带出去。
+                    appended.local_transform =
+                        is_usable_node_transform(sub.model_matrix) ? sub.model_matrix
+                                                                  : glm::mat4(1.0f);
 
                     int32_t material_index = -1;
 
