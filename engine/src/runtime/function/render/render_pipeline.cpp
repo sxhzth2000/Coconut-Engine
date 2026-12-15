@@ -47,8 +47,8 @@ namespace Coconut {
 
         // shadow pass 依赖 storage buffer (由 MainCameraPass::initRingBuffer 创建)
         DirectLightShadowPassInitInfo shadow_init_info{};
-        shadow_init_info.shadow_map_width  = 4096;
-        shadow_init_info.shadow_map_height = 4096;
+        shadow_init_info.shadow_map_width  = 2048;
+        shadow_init_info.shadow_map_height = 2048;
         m_direct_light_shadow_pass->init(&shadow_init_info);
 
         static_cast<MainCameraPass*>(m_main_camera_pass.get())
@@ -298,7 +298,8 @@ namespace Coconut {
 
             perframe_object.light_space_matrix = light_proj * light_view;
             const bool shadow_enabled = (dir_light && dir_light->enabled && dir_light->intensity > 0.0f);
-            perframe_object.shadow_params = glm::vec4(0.003f, shadow_enabled ? 1.0f : 0.0f, 0.0f, 0.0f);
+            // x: depth bias, y: enable, z: light size (PCSS blocker/penumbra scale)
+            perframe_object.shadow_params = glm::vec4(0.0025f, shadow_enabled ? 1.0f : 0.0f, 18.0f, 0.0f);
 
             if (m_direct_light_shadow_pass) {
                 m_direct_light_shadow_pass->setLightSpaceMatrix(perframe_object.light_space_matrix);

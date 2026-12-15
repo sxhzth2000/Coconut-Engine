@@ -135,7 +135,7 @@ float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
 
     // 沿法线做少量偏移，减少自遮挡(acne)同时避免过度 peter-panning
     float n_dot_l = max(dot(N, L), 0.0);
-    vec3 normal_offset = N * (1.0 - n_dot_l) * 0.015;
+    vec3 normal_offset = N * (1.0 - n_dot_l) * 0.012;
     vec4 light_space_pos = frame.light_space_matrix * vec4(world_position + normal_offset, 1.0);
     vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
 
@@ -150,37 +150,72 @@ float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
     }
 
     float current_depth = proj_coords.z;
-
-    // clamp dot(N,L), 避免背光面 bias 异常放大
-    float bias = max(frame.shadow_params.x * (1.0 - n_dot_l), frame.shadow_params.x * 0.15);
+    float bias = max(frame.shadow_params.x * (1.0 - n_dot_l), frame.shadow_params.x * 0.12);
 
     vec2 texel_size = 1.0 / vec2(textureSize(in_shadow_map, 0));
+    float light_size = max(frame.shadow_params.z, 1.0);
 
-    // 透视投影下, 远处纹素覆盖的世界面积更大, 按 w 缩放偏移;
-    // 正交投影下 w = 1, 缩放因子退化为常数, 不影响结果
-    float pcf_scale = max(light_space_pos.w, 1.0) * 0.12;
-
-    // 用屏幕坐标抖动旋转采样核, 打散固定采样的规律性图案
+    // 用屏幕坐标抖动旋转采样核，打散固定采样图案
     float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
     float angle = jitter * 6.2831853;
     float c = cos(angle);
     float s = sin(angle);
     mat2 rot = mat2(c, -s, s, c);
 
-    // 5x5 PCF + 轻微加权，边缘更柔和
-    const float kernel[5] = float[](0.135, 0.225, 0.28, 0.225, 0.135);
-    float shadow = 0.0;
-    float weight_sum = 0.0;
-    for (int x = -2; x <= 2; ++x) {
-        for (int y = -2; y <= 2; ++y) {
-            float w = kernel[x + 2] * kernel[y + 2];
-            vec2 offset = rot * vec2(float(x), float(y)) * texel_size * pcf_scale;
-            float pcf_depth = texture(in_shadow_map, proj_coords.xy + offset).r;
-            shadow += ((current_depth - bias > pcf_depth) ? 1.0 : 0.0) * w;
-            weight_sum += w;
+    // 1) Blocker search（固定搜索半径）
+    const int BLOCKER_SAMPLES = 16;
+    const vec2 poisson16[16] = vec2[](
+        vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
+        vec2(-0.094184101, -0.92938870), vec2(0.34495938, 0.29387760),
+        vec2(-0.91588581, 0.45771432),   vec2(-0.81544232, -0.87912464),
+        vec2(-0.38277543, 0.27676845),   vec2(0.97484398, 0.75648379),
+        vec2(0.44323325, -0.97511554),   vec2(0.53742981, -0.47373420),
+        vec2(-0.26496911, -0.41893023),  vec2(0.79197514, 0.19090188),
+        vec2(-0.24188840, 0.99706507),   vec2(-0.81409955, 0.91437590),
+        vec2(0.19984126, 0.78641367),    vec2(0.14383161, -0.14100790)
+    );
+
+    float search_radius = light_size * texel_size.x;
+    float blocker_sum = 0.0;
+    int blocker_count = 0;
+    for (int i = 0; i < BLOCKER_SAMPLES; ++i) {
+        vec2 offset = rot * poisson16[i] * search_radius;
+        float d = texture(in_shadow_map, proj_coords.xy + offset).r;
+        if (d < current_depth - bias) {
+            blocker_sum += d;
+            blocker_count++;
         }
     }
-    shadow /= max(weight_sum, 0.0001);
+
+    // 没有遮挡物：不在阴影中
+    if (blocker_count == 0) {
+        return 0.0;
+    }
+
+    float avg_blocker = blocker_sum / float(blocker_count);
+
+    // 2) Penumbra 估计（接触处硬、远处软）
+    float penumbra = (current_depth - avg_blocker) * light_size / max(avg_blocker, 0.0001);
+    float filter_radius = clamp(penumbra, 0.5, 8.0) * texel_size.x;
+
+    // 3) PCF（可变半径）
+    const int PCF_SAMPLES = 24;
+    const vec2 poisson24[24] = vec2[](
+        vec2(-0.978, -0.210), vec2(-0.674, -0.720), vec2(-0.351, -0.421), vec2(-0.059, -0.816),
+        vec2(0.260, -0.512),  vec2(0.591, -0.800),  vec2(0.852, -0.456),  vec2(0.983, -0.091),
+        vec2(-0.871, 0.146),  vec2(-0.542, 0.012),  vec2(-0.210, -0.125), vec2(0.136, 0.060),
+        vec2(0.473, 0.268),   vec2(0.786, 0.102),   vec2(-0.723, 0.478),  vec2(-0.394, 0.359),
+        vec2(-0.108, 0.258),  vec2(0.206, 0.476),   vec2(0.557, 0.640),   vec2(0.880, 0.460),
+        vec2(-0.927, 0.763),  vec2(-0.520, 0.799),  vec2(-0.147, 0.703),  vec2(0.274, 0.892)
+    );
+
+    float shadow = 0.0;
+    for (int i = 0; i < PCF_SAMPLES; ++i) {
+        vec2 offset = rot * poisson24[i] * filter_radius;
+        float pcf_depth = texture(in_shadow_map, proj_coords.xy + offset).r;
+        shadow += (current_depth - bias > pcf_depth) ? 1.0 : 0.0;
+    }
+    shadow /= float(PCF_SAMPLES);
 
     // 距离阴影边界渐隐，避免硬切
     vec2 fade_uv = smoothstep(vec2(0.0), vec2(0.05), proj_coords.xy) *
