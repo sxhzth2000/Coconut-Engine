@@ -27,6 +27,8 @@ struct PerFrameBufferObject
     vec4 point_light_position;  // xyz: 位置, w: 半径
     vec4 point_light_color;     // rgb: 颜色, w: 强度
     vec4 camera_near_far;       // x: near, y: far, z: swapchain 是否 sRGB, w: 透明材质不透明度倍率
+    mat4 light_space_matrix;
+    vec4 shadow_params;         // x: bias, y: enable, z/w: reserved
 };
 
 layout(set = 0, binding = 0, std430) readonly buffer PerFrameBuffer

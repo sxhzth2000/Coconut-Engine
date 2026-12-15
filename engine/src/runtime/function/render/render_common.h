@@ -38,7 +38,8 @@ namespace Coconut {
 
     // -------------------------------------------------------------------------
     // per-frame storage buffer (set = 0, binding = 0)
-    // 必须与 mesh.vert / deferred_lighting.frag 中的 PerFrameBufferObject 完全一致
+    // 必须与 mesh.vert / deferred_lighting.frag / forward_lighting.frag 中的
+    // PerFrameBufferObject 完全一致
     // -------------------------------------------------------------------------
     struct MeshPerframeStorageBufferObject
     {
@@ -52,9 +53,13 @@ namespace Coconut {
         // x: near, y: far, z: swapchain 是否 sRGB
         // w: 透明材质的不透明度倍率 (0..1), 由 ImGui 实时调节
         glm::vec4 camera_near_far{0.1f, 100.0f, 0.0f, 1.0f};
+        // 方向光裁剪空间矩阵 (用于阴影贴图采样)
+        glm::mat4 light_space_matrix{1.0f};
+        // x: shadow bias, y: 1=启用阴影, z/w: 预留
+        glm::vec4 shadow_params{0.005f, 1.0f, 0.0f, 0.0f};
     };
 
-    static_assert(sizeof(MeshPerframeStorageBufferObject) == 224,
+    static_assert(sizeof(MeshPerframeStorageBufferObject) == 304,
                   "MeshPerframeStorageBufferObject layout must match the GLSL std430 block");
 
     // -------------------------------------------------------------------------

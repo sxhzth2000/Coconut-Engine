@@ -112,6 +112,8 @@ set(CCN_SOURCE_DIR
         runtime/function/render/render_pass_base.h
         runtime/function/render/pass/main_camera_pass.cpp
         runtime/function/render/pass/main_camera_pass.h
+        runtime/function/render/pass/direct_light_shadow_pass.cpp
+        runtime/function/render/pass/direct_light_shadow_pass.h
         runtime/function/render/pass/ui_pass.cpp
         runtime/function/render/pass/ui_pass.h
         runtime/function/render/render_pass.cpp
@@ -246,7 +248,9 @@ if(GLSLC_EXECUTABLE)
             mesh_gbuffer.frag
             deferred_lighting.vert
             deferred_lighting.frag
-            forward_lighting.frag)
+            forward_lighting.frag
+            direct_light_shadow.vert
+            direct_light_shadow.frag)
 
     set(COCONUT_SPV_FILES)
 

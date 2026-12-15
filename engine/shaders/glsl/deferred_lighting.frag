@@ -22,6 +22,8 @@ struct PerFrameBufferObject
     vec4 point_light_position;  // xyz: 位置, w: 半径
     vec4 point_light_color;     // rgb: 颜色, w: 强度
     vec4 camera_near_far;       // x: near, y: far, z: swapchain 是否 sRGB, w: 透明材质不透明度倍率
+    mat4 light_space_matrix;
+    vec4 shadow_params;         // x: bias, y: enable, z/w: reserved
 };
 
 layout(set = 0, binding = 4, std430) readonly buffer PerFrameBuffer
@@ -32,6 +34,9 @@ layout(set = 0, binding = 4, std430) readonly buffer PerFrameBuffer
 // 环境贴图 (equirectangular HDR, 由 EXR 解码上传)
 // 未加载时绑定默认 1x1 黑色贴图, 环境光贡献为 0 (退化到 frame.light_color.w)
 layout(set = 0, binding = 5) uniform sampler2D in_environment_map;
+
+// 方向光阴影贴图 (depth)
+layout(set = 0, binding = 6) uniform sampler2D in_shadow_map;
 
 layout(location = 0) in vec2 in_texcoord;
 layout(location = 0) out vec4 out_color;
@@ -122,6 +127,40 @@ vec3 sampleEnvironment(vec3 dir)
     return texture(in_environment_map, directionToEquirectUV(dir)).rgb;
 }
 
+float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
+{
+    if (frame.shadow_params.y < 0.5) {
+        return 0.0;
+    }
+
+    vec4 light_space_pos = frame.light_space_matrix * vec4(world_position, 1.0);
+    vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
+
+    // NDC [-1,1] -> UV [0,1], Vulkan depth 已是 [0,1]
+    proj_coords.xy = proj_coords.xy * 0.5 + 0.5;
+
+    if (proj_coords.z > 1.0 ||
+        proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
+        proj_coords.y < 0.0 || proj_coords.y > 1.0) {
+        return 0.0;
+    }
+
+    float current_depth = proj_coords.z;
+    float bias = max(frame.shadow_params.x * (1.0 - dot(N, L)), frame.shadow_params.x * 0.2);
+
+    // 简单 PCF 3x3
+    float shadow = 0.0;
+    vec2 texel_size = 1.0 / vec2(textureSize(in_shadow_map, 0));
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            float pcf_depth = texture(in_shadow_map, proj_coords.xy + vec2(x, y) * texel_size).r;
+            shadow += (current_depth - bias > pcf_depth) ? 1.0 : 0.0;
+        }
+    }
+    shadow /= 9.0;
+    return shadow;
+}
+
 // 环境 BRDF 近似 (Karis 2013, UE4 的 split-sum 简化版)
 // 返回 F0 的缩放与偏置, 用于粗糙度相关的镜面反射
 vec2 envBRDFApprox(float roughness, float NdotV)
@@ -183,8 +222,9 @@ void main()
         const vec3 directional_radiance =
             frame.light_color.rgb * frame.light_direction.w;
 
-        color += evaluateBRDF(N, V, L_directional, albedo, metallic, roughness,
-                              directional_radiance);
+        const float shadow = calculateDirectShadow(world_position, N, L_directional);
+        color += (1.0 - shadow) * evaluateBRDF(N, V, L_directional, albedo, metallic, roughness,
+                                               directional_radiance);
 
         // 5. 点光源
         const vec3  to_point_light = frame.point_light_position.xyz - world_position;

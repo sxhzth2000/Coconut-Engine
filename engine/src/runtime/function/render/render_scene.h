@@ -79,7 +79,8 @@ namespace Coconut {
         entt::entity ambientLightEntity() const { return m_ambient_light_entity; }
 
         // 同步光照滑杆到组件 (UI 便捷控制)
-        void syncLightsFromSettings(float sun_intensity, float ambient_intensity);
+        void syncLightsFromSettings(float sun_intensity, float ambient_intensity,
+                                    const glm::vec3& sun_direction);
 
         // 设置场景级实体句柄 (场景反序列化时恢复)
         void setCameraEntity(entt::entity entity) { m_camera_entity = entity; }

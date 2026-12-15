@@ -522,6 +522,7 @@ namespace Coconut {
         // ---- Render Settings ----
         if (ImGui::CollapsingHeader("Render Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::SliderFloat("Sun intensity", &settings.light_intensity, 0.0f, 10.0f, "%.2f");
+            ImGui::DragFloat3("Sun direction", &settings.sun_direction.x, 0.01f, -1.0f, 1.0f, "%.2f");
             ImGui::SliderFloat("Ambient intensity", &settings.ambient_intensity, 0.0f, 1.0f, "%.2f");
 
             // ---- 环境贴图 (IBL) ----

@@ -608,10 +608,10 @@ namespace Coconut {
 
         // ---------------------------------------------------------------
         // set = 0 of the deferred lighting pipeline:
-        //   4 input attachments + per frame storage buffer + 环境贴图
+        //   4 input attachments + per frame storage buffer + 环境贴图 + 阴影贴图
         // ---------------------------------------------------------------
         {
-            vk::DescriptorSetLayoutBinding lighting_layout_bindings[6] = {};
+            vk::DescriptorSetLayoutBinding lighting_layout_bindings[7] = {};
 
             for (uint32_t binding = 0; binding < 4; ++binding) {
                 lighting_layout_bindings[binding].binding         = binding;
@@ -631,8 +631,14 @@ namespace Coconut {
             lighting_layout_bindings[5].descriptorCount = 1;
             lighting_layout_bindings[5].stageFlags      = vk::ShaderStageFlagBits::eFragment;
 
+            // binding 6: 方向光阴影贴图 (depth)
+            lighting_layout_bindings[6].binding         = 6;
+            lighting_layout_bindings[6].descriptorType  = vk::DescriptorType::eCombinedImageSampler;
+            lighting_layout_bindings[6].descriptorCount = 1;
+            lighting_layout_bindings[6].stageFlags      = vk::ShaderStageFlagBits::eFragment;
+
             vk::DescriptorSetLayoutCreateInfo create_info{};
-            create_info.bindingCount = 6;
+            create_info.bindingCount = 7;
             create_info.pBindings    = lighting_layout_bindings;
 
             m_rhi->createDescriptorSetLayout(create_info, m_descriptors[_deferred_lighting].layout);
@@ -1411,6 +1417,27 @@ namespace Coconut {
             env_write.pImageInfo      = &env_info;
             writes.push_back(env_write);
 
+            // binding 6: 方向光阴影贴图 (未提供时回退到默认黑色纹理, 阴影关闭由 shader 控制)
+            const vk::ImageView shadow_view =
+                m_shadow_map_view ? m_shadow_map_view
+                                  : m_global_render_resource->_default_white._image_view;
+            const vk::Sampler shadow_sampler =
+                m_shadow_map_sampler ? m_shadow_map_sampler
+                                     : m_rhi->getOrCreateDefaultSampler(Default_Sampler_Linear);
+
+            vk::DescriptorImageInfo shadow_info{};
+            shadow_info.sampler     = shadow_sampler;
+            shadow_info.imageView   = shadow_view;
+            shadow_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+
+            vk::WriteDescriptorSet shadow_write{};
+            shadow_write.dstSet          = m_lighting_descriptor_sets[image_index];
+            shadow_write.dstBinding      = 6;
+            shadow_write.descriptorCount = 1;
+            shadow_write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
+            shadow_write.pImageInfo      = &shadow_info;
+            writes.push_back(shadow_write);
+
             m_rhi->updateDescriptorSets(writes);
         }
 
@@ -1457,6 +1484,11 @@ namespace Coconut {
     // =========================================================================
     // draw
     // =========================================================================
+    void MainCameraPass::setShadowResources(vk::ImageView view, vk::Sampler sampler) {
+        m_shadow_map_view    = view;
+        m_shadow_map_sampler = sampler;
+    }
+
     void MainCameraPass::updateRuntimeDescriptors() {
         if (!m_rhi || !m_global_render_resource) {
             return;

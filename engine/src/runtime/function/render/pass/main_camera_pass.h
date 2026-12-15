@@ -124,6 +124,8 @@ namespace Coconut {
         // VUID-vkUpdateDescriptorSets-None-03047 (set in use by pending command buffer)。
         void updateRuntimeDescriptors();
 
+        void setShadowResources(vk::ImageView view, vk::Sampler sampler);
+
         void drawMeshGbuffer(uint32_t image_index, uint32_t frame_index);
         void drawDeferredLighting(uint32_t image_index, uint32_t frame_index);
         void drawForwardTransparent(uint32_t image_index, uint32_t frame_index);
@@ -139,5 +141,9 @@ namespace Coconut {
 
         // 环境贴图代数: 变化时需重绑 lighting descriptor 的 binding 5
         uint32_t m_last_environment_generation{0};
+
+        // 方向光阴影贴图 (由 DirectLightShadowPass 提供)
+        vk::ImageView m_shadow_map_view{nullptr};
+        vk::Sampler   m_shadow_map_sampler{nullptr};
     };
 }

@@ -1,4 +1,4 @@
-﻿//
+//
 // RenderScene 实现
 //
 
@@ -181,11 +181,13 @@ namespace Coconut {
         }
     }
 
-    void RenderScene::syncLightsFromSettings(float sun_intensity, float ambient_intensity) {
+    void RenderScene::syncLightsFromSettings(float sun_intensity, float ambient_intensity,
+                                             const glm::vec3& sun_direction) {
         if (m_directional_light_entity != entt::null &&
             m_registry.valid(m_directional_light_entity)) {
             if (auto* light = m_registry.try_get<LightComponent>(m_directional_light_entity)) {
                 light->intensity = sun_intensity;
+                light->direction = sun_direction;
             }
         }
 

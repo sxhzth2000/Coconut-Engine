@@ -1,0 +1,416 @@
+#include "direct_light_shadow_pass.h"
+
+#include <array>
+
+#include "../render_mehs.h"
+#include "runtime/core/base/macro.h"
+#include "runtime/function/render/interface/vulkan/vulkan_rhi.h"
+#include "runtime/function/render/render_resource.h"
+
+namespace Coconut {
+
+    namespace {
+        constexpr vk::Format k_shadow_depth_format = vk::Format::eD32Sfloat;
+    }
+
+    void DirectLightShadowPass::init(const RenderPassInitInfo* info) {
+        LOG_INFO("DirectLightShadowPass::init start");
+        RenderPass::init(info);
+
+        if (!m_rhi) {
+            LOG_ERROR("DirectLightShadowPass: rhi is null");
+            return;
+        }
+
+        if (info) {
+            const auto* shadow_info = static_cast<const DirectLightShadowPassInitInfo*>(info);
+            m_shadow_map_width  = shadow_info->shadow_map_width;
+            m_shadow_map_height = shadow_info->shadow_map_height;
+        }
+
+        m_global_render_resource =
+            &static_cast<RenderResource*>(m_render_resource.get())->m_global_render_resource;
+
+        setupShadowMap();
+        setupRenderPass();
+        setupDescriptorSetLayout();
+        setupPipeline();
+        setupDescriptorSet();
+        setupFramebuffer();
+
+        m_ready = true;
+        LOG_INFO("DirectLightShadowPass::init end ({}x{})", m_shadow_map_width, m_shadow_map_height);
+    }
+
+    void DirectLightShadowPass::setupShadowMap() {
+        vk::ImageCreateInfo image_info{};
+        image_info.imageType     = vk::ImageType::e2D;
+        image_info.extent.width  = m_shadow_map_width;
+        image_info.extent.height = m_shadow_map_height;
+        image_info.extent.depth  = 1;
+        image_info.mipLevels     = 1;
+        image_info.arrayLayers   = 1;
+        image_info.format        = k_shadow_depth_format;
+        image_info.tiling        = vk::ImageTiling::eOptimal;
+        image_info.initialLayout = vk::ImageLayout::eUndefined;
+        image_info.usage         = vk::ImageUsageFlagBits::eDepthStencilAttachment |
+                                   vk::ImageUsageFlagBits::eSampled;
+        image_info.samples     = vk::SampleCountFlagBits::e1;
+        image_info.sharingMode = vk::SharingMode::eExclusive;
+
+        if (!m_rhi->createImageVMA(image_info, VMA_MEMORY_USAGE_GPU_ONLY,
+                                   m_shadow_attachment.image, m_shadow_attachment.allocation)) {
+            LOG_ERROR("DirectLightShadowPass: failed to create shadow map image");
+            return;
+        }
+        m_shadow_attachment.format = k_shadow_depth_format;
+
+        vk::ImageViewCreateInfo view_info{};
+        view_info.image                           = m_shadow_attachment.image;
+        view_info.viewType                        = vk::ImageViewType::e2D;
+        view_info.format                          = k_shadow_depth_format;
+        view_info.subresourceRange.aspectMask     = vk::ImageAspectFlagBits::eDepth;
+        view_info.subresourceRange.baseMipLevel   = 0;
+        view_info.subresourceRange.levelCount     = 1;
+        view_info.subresourceRange.baseArrayLayer = 0;
+        view_info.subresourceRange.layerCount     = 1;
+        m_shadow_attachment.view = m_rhi->createImageView(view_info);
+
+        // 复用 RHI 默认线性采样器 (ClampToEdge)
+        m_shadow_sampler = m_rhi->getOrCreateDefaultSampler(Default_Sampler_Linear);
+    }
+
+    void DirectLightShadowPass::setupRenderPass() {
+        vk::AttachmentDescription depth_attachment{};
+        depth_attachment.format         = k_shadow_depth_format;
+        depth_attachment.samples        = vk::SampleCountFlagBits::e1;
+        depth_attachment.loadOp         = vk::AttachmentLoadOp::eClear;
+        depth_attachment.storeOp        = vk::AttachmentStoreOp::eStore;
+        depth_attachment.stencilLoadOp  = vk::AttachmentLoadOp::eDontCare;
+        depth_attachment.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+        depth_attachment.initialLayout  = vk::ImageLayout::eUndefined;
+        depth_attachment.finalLayout    = vk::ImageLayout::eShaderReadOnlyOptimal;
+
+        vk::AttachmentReference depth_ref{};
+        depth_ref.attachment = 0;
+        depth_ref.layout     = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+
+        vk::SubpassDescription subpass{};
+        subpass.pipelineBindPoint       = vk::PipelineBindPoint::eGraphics;
+        subpass.colorAttachmentCount    = 0;
+        subpass.pDepthStencilAttachment = &depth_ref;
+
+        std::array<vk::SubpassDependency, 2> dependencies{};
+
+        dependencies[0].srcSubpass      = VK_SUBPASS_EXTERNAL;
+        dependencies[0].dstSubpass      = 0;
+        dependencies[0].srcStageMask    = vk::PipelineStageFlagBits::eFragmentShader;
+        dependencies[0].dstStageMask    = vk::PipelineStageFlagBits::eEarlyFragmentTests;
+        dependencies[0].srcAccessMask   = vk::AccessFlagBits::eShaderRead;
+        dependencies[0].dstAccessMask   = vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+        dependencies[0].dependencyFlags = vk::DependencyFlagBits::eByRegion;
+
+        dependencies[1].srcSubpass      = 0;
+        dependencies[1].dstSubpass      = VK_SUBPASS_EXTERNAL;
+        dependencies[1].srcStageMask    = vk::PipelineStageFlagBits::eLateFragmentTests;
+        dependencies[1].dstStageMask    = vk::PipelineStageFlagBits::eFragmentShader;
+        dependencies[1].srcAccessMask   = vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+        dependencies[1].dstAccessMask   = vk::AccessFlagBits::eShaderRead;
+        dependencies[1].dependencyFlags = vk::DependencyFlagBits::eByRegion;
+
+        vk::RenderPassCreateInfo render_pass_info{};
+        render_pass_info.attachmentCount = 1;
+        render_pass_info.pAttachments    = &depth_attachment;
+        render_pass_info.subpassCount    = 1;
+        render_pass_info.pSubpasses      = &subpass;
+        render_pass_info.dependencyCount = static_cast<uint32_t>(dependencies.size());
+        render_pass_info.pDependencies   = dependencies.data();
+
+        if (!m_rhi->createRenderPass(render_pass_info, m_render_pass)) {
+            LOG_ERROR("DirectLightShadowPass: failed to create render pass");
+        }
+    }
+
+    void DirectLightShadowPass::setupDescriptorSetLayout() {
+        // set 0: binding 1 = per-draw storage buffer (dynamic), 与主通道一致
+        vk::DescriptorSetLayoutBinding binding{};
+        binding.binding         = 1;
+        binding.descriptorType  = vk::DescriptorType::eStorageBufferDynamic;
+        binding.descriptorCount = 1;
+        binding.stageFlags      = vk::ShaderStageFlagBits::eVertex;
+
+        vk::DescriptorSetLayoutCreateInfo info{};
+        info.bindingCount = 1;
+        info.pBindings    = &binding;
+        m_rhi->createDescriptorSetLayout(info, m_set_layout);
+    }
+
+    void DirectLightShadowPass::setupPipeline() {
+        vk::PushConstantRange push_constant{};
+        push_constant.stageFlags = vk::ShaderStageFlagBits::eVertex;
+        push_constant.offset     = 0;
+        push_constant.size       = sizeof(glm::mat4); // light_space_matrix
+
+        vk::PipelineLayoutCreateInfo layout_info{};
+        layout_info.setLayoutCount         = 1;
+        layout_info.pSetLayouts            = &m_set_layout;
+        layout_info.pushConstantRangeCount = 1;
+        layout_info.pPushConstantRanges    = &push_constant;
+
+        m_rhi->createPipelineLayout(layout_info, m_pipeline_layout);
+
+        auto vertex_code   = VulkanUtil::readSPVFile("shaders/direct_light_shadow_vert.spv");
+        auto fragment_code = VulkanUtil::readSPVFile("shaders/direct_light_shadow_frag.spv");
+
+        vk::ShaderModule vert_module = m_rhi->createShaderModule(vertex_code);
+        vk::ShaderModule frag_module = m_rhi->createShaderModule(fragment_code);
+
+        vk::PipelineShaderStageCreateInfo stages[2]{};
+        stages[0].stage  = vk::ShaderStageFlagBits::eVertex;
+        stages[0].module = vert_module;
+        stages[0].pName  = "main";
+        stages[1].stage  = vk::ShaderStageFlagBits::eFragment;
+        stages[1].module = frag_module;
+        stages[1].pName  = "main";
+
+        // Shadow pass only needs position (location 0, binding 0).
+        vk::VertexInputBindingDescription binding_desc{};
+        binding_desc.binding   = 0;
+        binding_desc.stride    = sizeof(MeshVertexPosition);
+        binding_desc.inputRate = vk::VertexInputRate::eVertex;
+
+        vk::VertexInputAttributeDescription attr_desc{};
+        attr_desc.location = 0;
+        attr_desc.binding  = 0;
+        attr_desc.format   = vk::Format::eR32G32B32Sfloat;
+        attr_desc.offset   = 0;
+
+        vk::PipelineVertexInputStateCreateInfo vertex_input{};
+        vertex_input.vertexBindingDescriptionCount   = 1;
+        vertex_input.pVertexBindingDescriptions      = &binding_desc;
+        vertex_input.vertexAttributeDescriptionCount = 1;
+        vertex_input.pVertexAttributeDescriptions    = &attr_desc;
+
+        vk::PipelineInputAssemblyStateCreateInfo input_assembly{};
+        input_assembly.topology = vk::PrimitiveTopology::eTriangleList;
+
+        vk::Viewport viewport{};
+        viewport.x        = 0.0f;
+        viewport.y        = 0.0f;
+        viewport.width    = static_cast<float>(m_shadow_map_width);
+        viewport.height   = static_cast<float>(m_shadow_map_height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+
+        vk::Rect2D scissor{};
+        scissor.offset = vk::Offset2D{0, 0};
+        scissor.extent = vk::Extent2D{m_shadow_map_width, m_shadow_map_height};
+
+        vk::PipelineViewportStateCreateInfo viewport_state{};
+        viewport_state.viewportCount = 1;
+        viewport_state.pViewports    = &viewport;
+        viewport_state.scissorCount  = 1;
+        viewport_state.pScissors     = &scissor;
+
+        vk::PipelineRasterizationStateCreateInfo rasterizer{};
+        rasterizer.polygonMode     = vk::PolygonMode::eFill;
+        rasterizer.lineWidth       = 1.0f;
+        rasterizer.cullMode        = vk::CullModeFlagBits::eNone;
+        rasterizer.frontFace       = vk::FrontFace::eCounterClockwise;
+        rasterizer.depthBiasEnable = vk::True;
+
+        vk::PipelineMultisampleStateCreateInfo multisampling{};
+        multisampling.rasterizationSamples = vk::SampleCountFlagBits::e1;
+
+        vk::PipelineDepthStencilStateCreateInfo depth_stencil{};
+        depth_stencil.depthTestEnable  = vk::True;
+        depth_stencil.depthWriteEnable = vk::True;
+        depth_stencil.depthCompareOp   = vk::CompareOp::eLess;
+
+        vk::PipelineColorBlendStateCreateInfo color_blend{};
+        color_blend.attachmentCount = 0;
+
+        std::array<vk::DynamicState, 3> dynamic_states = {
+            vk::DynamicState::eViewport, vk::DynamicState::eScissor, vk::DynamicState::eDepthBias};
+        vk::PipelineDynamicStateCreateInfo dynamic_state{};
+        dynamic_state.dynamicStateCount = static_cast<uint32_t>(dynamic_states.size());
+        dynamic_state.pDynamicStates    = dynamic_states.data();
+
+        vk::GraphicsPipelineCreateInfo pipeline_info{};
+        pipeline_info.stageCount          = 2;
+        pipeline_info.pStages             = stages;
+        pipeline_info.pVertexInputState   = &vertex_input;
+        pipeline_info.pInputAssemblyState = &input_assembly;
+        pipeline_info.pViewportState      = &viewport_state;
+        pipeline_info.pRasterizationState = &rasterizer;
+        pipeline_info.pMultisampleState   = &multisampling;
+        pipeline_info.pDepthStencilState  = &depth_stencil;
+        pipeline_info.pColorBlendState    = &color_blend;
+        pipeline_info.pDynamicState       = &dynamic_state;
+        pipeline_info.layout              = m_pipeline_layout;
+        pipeline_info.renderPass          = m_render_pass;
+        pipeline_info.subpass             = 0;
+
+        if (!m_rhi->createGraphicsPipeline(pipeline_info, m_pipeline)) {
+            LOG_ERROR("DirectLightShadowPass: failed to create pipeline");
+        }
+
+        m_rhi->destroyShaderModule(vert_module);
+        m_rhi->destroyShaderModule(frag_module);
+    }
+
+    void DirectLightShadowPass::setupDescriptorSet() {
+        vk::DescriptorSetAllocateInfo alloc_info{};
+        alloc_info.descriptorPool     = m_rhi->getDescriptorPool();
+        alloc_info.descriptorSetCount = 1;
+        alloc_info.pSetLayouts        = &m_set_layout;
+
+        if (!m_rhi->allocateDescriptorSets(alloc_info, m_descriptor_set)) {
+            LOG_ERROR("DirectLightShadowPass: failed to allocate descriptor set");
+            return;
+        }
+
+        auto& storage_buffer = m_global_render_resource->_storageBuffer;
+
+        vk::DescriptorBufferInfo per_draw_info{};
+        per_draw_info.buffer = storage_buffer._buffer;
+        per_draw_info.offset = 0;
+        per_draw_info.range  = sizeof(MeshPerdrawcallStorageBufferObject);
+
+        vk::WriteDescriptorSet write{};
+        write.dstSet          = m_descriptor_set;
+        write.dstBinding      = 1;
+        write.descriptorType  = vk::DescriptorType::eStorageBufferDynamic;
+        write.descriptorCount = 1;
+        write.pBufferInfo     = &per_draw_info;
+
+        m_rhi->updateDescriptorSets({write});
+    }
+
+    void DirectLightShadowPass::setupFramebuffer() {
+        vk::ImageView attachments[] = {m_shadow_attachment.view};
+
+        vk::FramebufferCreateInfo info{};
+        info.renderPass      = m_render_pass;
+        info.attachmentCount = 1;
+        info.pAttachments    = attachments;
+        info.width           = m_shadow_map_width;
+        info.height          = m_shadow_map_height;
+        info.layers          = 1;
+
+        m_rhi->createFramebuffer(info, m_shadow_framebuffer);
+    }
+
+    void DirectLightShadowPass::draw(uint32_t frame_index) {
+        if (!m_ready || !m_rhi || !m_global_render_resource) {
+            return;
+        }
+
+        vk::CommandBuffer cmd = m_rhi->getCurrentCommandBuffer();
+
+        vk::ClearValue clear_value{};
+        clear_value.depthStencil = vk::ClearDepthStencilValue{1.0f, 0};
+
+        vk::RenderPassBeginInfo rp_info{};
+        rp_info.renderPass        = m_render_pass;
+        rp_info.framebuffer       = m_shadow_framebuffer;
+        rp_info.renderArea.offset = vk::Offset2D{0, 0};
+        rp_info.renderArea.extent = vk::Extent2D{m_shadow_map_width, m_shadow_map_height};
+        rp_info.clearValueCount   = 1;
+        rp_info.pClearValues      = &clear_value;
+
+        m_rhi->cmdBeginRenderPass(cmd, rp_info);
+
+        vk::Viewport viewport{};
+        viewport.x        = 0.0f;
+        viewport.y        = 0.0f;
+        viewport.width    = static_cast<float>(m_shadow_map_width);
+        viewport.height   = static_cast<float>(m_shadow_map_height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        m_rhi->cmdSetViewport(cmd, viewport);
+
+        vk::Rect2D scissor{};
+        scissor.offset = vk::Offset2D{0, 0};
+        scissor.extent = vk::Extent2D{m_shadow_map_width, m_shadow_map_height};
+        m_rhi->cmdSetScissor(cmd, scissor);
+
+        cmd.setDepthBias(1.5f, 0.0f, 1.5f);
+
+        m_rhi->cmdBindPipeline(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline);
+        cmd.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eVertex, 0,
+                          sizeof(glm::mat4), &m_light_space_matrix);
+
+        auto& mesh_buffer = m_global_render_resource->_meshBuffer;
+        std::vector<vk::Buffer> vertex_buffers = {mesh_buffer._vertex_position_buffer._buffer_};
+        std::vector<vk::DeviceSize> offsets = {0};
+        m_rhi->cmdBindVertexBuffers(cmd, 0, vertex_buffers, offsets);
+        m_rhi->cmdBindIndexBuffer(cmd, mesh_buffer._index_buffer._buffer_, vk::IndexType::eUint32);
+
+        auto draw_list = [&](const std::vector<RenderDrawCall>& draws, uint32_t base_slot) {
+            for (uint32_t i = 0; i < draws.size(); ++i) {
+                const auto& dc = draws[i];
+                if (dc.index_count == 0) continue;
+                const uint32_t slot = base_slot + i;
+                if (slot >= k_max_draw_calls) break;
+
+                const std::vector<uint32_t> dynamic_offsets = {
+                    static_cast<uint32_t>(k_per_draw_offset + frame_index * k_per_draw_frame_stride + slot * k_per_draw_stride)};
+
+                m_rhi->cmdBindDescriptorSets(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline_layout,
+                                             0, 1, m_descriptor_set, dynamic_offsets);
+                m_rhi->cmdDrewIndexed(cmd, dc.index_count, 1, dc.index_start, 0, 0);
+            }
+        };
+
+        // 不透明物体投射阴影 (透明物体先不参与, 避免玻璃遮挡阴影)
+        draw_list(m_global_render_resource->_opaque_draw_calls, 0);
+
+        m_rhi->cmdEndRenderPass(cmd);
+    }
+
+    void DirectLightShadowPass::destroy() {
+        if (!m_rhi) return;
+        LOG_INFO("DirectLightShadowPass::destroy start");
+        m_rhi->waitIdle();
+
+        if (m_shadow_framebuffer) {
+            m_rhi->destroyFramebuffer(m_shadow_framebuffer);
+            m_shadow_framebuffer = nullptr;
+        }
+        if (m_pipeline) {
+            m_rhi->destroyPipeline(m_pipeline);
+            m_pipeline = nullptr;
+        }
+        if (m_pipeline_layout) {
+            m_rhi->destroyPipelineLayout(m_pipeline_layout);
+            m_pipeline_layout = nullptr;
+        }
+        if (m_descriptor_set) {
+            std::vector<vk::DescriptorSet> sets{m_descriptor_set};
+            m_rhi->freeDescriptorSets(sets);
+            m_descriptor_set = nullptr;
+        }
+        if (m_set_layout) {
+            m_rhi->destroyDescriptorSetLayout(m_set_layout);
+            m_set_layout = nullptr;
+        }
+        if (m_render_pass) {
+            m_rhi->destroyRenderPass(m_render_pass);
+            m_render_pass = nullptr;
+        }
+        if (m_shadow_attachment.view) {
+            m_rhi->destroyImageView(m_shadow_attachment.view);
+            m_shadow_attachment.view = nullptr;
+        }
+        if (m_shadow_attachment.image) {
+            m_rhi->destroyImage(m_shadow_attachment.image, m_shadow_attachment.allocation);
+            m_shadow_attachment.image = nullptr;
+            m_shadow_attachment.allocation = nullptr;
+        }
+        m_shadow_sampler = nullptr;
+        m_ready = false;
+        LOG_INFO("DirectLightShadowPass::destroy end");
+    }
+
+} // namespace Coconut

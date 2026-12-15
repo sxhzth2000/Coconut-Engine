@@ -46,6 +46,8 @@ namespace Coconut {
         float camera_orbit_speed = 0.45f;
         float light_intensity    = 3.2f;
         float ambient_intensity  = 0.16f;
+        // 方向光传播方向 (与 LightComponent.direction 一致)
+        glm::vec3 sun_direction{-0.35f, -1.0f, -0.55f};
         // 透明材质的目标等效不透明度:
         //   0 = 完全透明, 1 = 完全不透明
         // 直接对应最终观感 (双面材质两遍混合后的结果), 由 shader 反解单遍 alpha。

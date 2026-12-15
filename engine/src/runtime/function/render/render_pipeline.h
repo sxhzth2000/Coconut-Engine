@@ -11,6 +11,7 @@
 #include "render_pipeline_base.h"
 
 namespace Coconut {
+    class DirectLightShadowPass;
     class RenderPipeline : public RenderPipelineBase {
 
         friend class RenderSystem;
@@ -33,6 +34,8 @@ namespace Coconut {
 
         // 上一次的材质数量, 用于检测运行时新增材质
         uint32_t m_last_material_count{0};
+
+        std::shared_ptr<DirectLightShadowPass> m_direct_light_shadow_pass;
 
         // UI
         UIRenderSettings m_ui_settings;

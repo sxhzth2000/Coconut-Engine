@@ -13,6 +13,7 @@
 
 #include "interface/vulkan/vulkan_rhi.h"
 #include "pass/main_camera_pass.h"
+#include "pass/direct_light_shadow_pass.h"
 #include "pass/ui_pass.h"
 #include "render_common.h"
 #include "render_resource.h"
@@ -28,20 +29,32 @@ namespace Coconut {
         LOG_INFO("RenderPipeline::init start");
 
         // 创建 render pass 对象，用成员指针来管理
-        m_main_camera_pass = std::make_shared<MainCameraPass>();
-        m_ui_pass          = std::make_shared<UIPass>();
+        m_main_camera_pass        = std::make_shared<MainCameraPass>();
+        m_direct_light_shadow_pass = std::make_shared<DirectLightShadowPass>();
+        m_ui_pass                 = std::make_shared<UIPass>();
 
         RenderPassCommonInfo pass_common_info;
         pass_common_info.rhi             = m_rhi;
         pass_common_info.render_resource = init_info.render_resource;
 
         m_main_camera_pass->setCommonInfo(pass_common_info);
+        m_direct_light_shadow_pass->setCommonInfo(pass_common_info);
         m_ui_pass->setCommonInfo(pass_common_info);
 
         MainCameraPassInitInfo main_camera_init_info;
         main_camera_init_info.enble_fxaa = init_info.enable_fxaa;
-
         m_main_camera_pass->init(&main_camera_init_info);
+
+        // shadow pass 依赖 storage buffer (由 MainCameraPass::initRingBuffer 创建)
+        DirectLightShadowPassInitInfo shadow_init_info{};
+        shadow_init_info.shadow_map_width  = 2048;
+        shadow_init_info.shadow_map_height = 2048;
+        m_direct_light_shadow_pass->init(&shadow_init_info);
+
+        static_cast<MainCameraPass*>(m_main_camera_pass.get())
+            ->setShadowResources(m_direct_light_shadow_pass->shadowImageView(),
+                                 m_direct_light_shadow_pass->shadowSampler());
+        static_cast<MainCameraPass*>(m_main_camera_pass.get())->setupFrameBufferDescriptorSet();
 
         // UI pass 在 main camera pass 之后执行, 负责把 swapchain image 转成 PresentSrc
         RenderPassInitInfo ui_init_info{};
@@ -86,6 +99,11 @@ namespace Coconut {
         if (m_main_camera_pass) {
             static_cast<MainCameraPass *>(m_main_camera_pass.get())->destroy();
             m_main_camera_pass.reset();
+        }
+
+        if (m_direct_light_shadow_pass) {
+            m_direct_light_shadow_pass->destroy();
+            m_direct_light_shadow_pass.reset();
         }
 
         m_rhi.reset();
@@ -142,7 +160,8 @@ namespace Coconut {
 
         // 光照滑杆 -> 组件同步 (UI 仍保留这些便捷滑杆)
         render_scene.syncLightsFromSettings(m_ui_settings.light_intensity,
-                                            m_ui_settings.ambient_intensity);
+                                            m_ui_settings.ambient_intensity,
+                                            m_ui_settings.sun_direction);
 
         // ---- 相机 ----
         // 相机完全由 TransformComponent 的标准 TRS 驱动:
@@ -259,6 +278,33 @@ namespace Coconut {
         perframe_object.camera_near_far = glm::vec4(0.01f, 100.0f, is_srgb ? 1.0f : 0.0f,
                                                     m_ui_settings.glass_opacity);
 
+        // ---- 方向光阴影矩阵 (简单正交投影, 以相机为中心) ----
+        {
+            glm::vec3 light_dir = glm::normalize(glm::vec3(perframe_object.light_direction));
+            if (glm::length(light_dir) < 1e-4f) {
+                light_dir = glm::vec3(0.0f, -1.0f, 0.0f);
+            }
+
+            const float ortho_size = 20.0f;
+            const float near_plane = 0.1f;
+            const float far_plane  = 100.0f;
+            const glm::vec3 light_pos = eye - light_dir * 30.0f;
+            glm::vec3 up = (std::abs(light_dir.y) > 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f)
+                                                            : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::mat4 light_view = glm::lookAtRH(light_pos, eye, up);
+            glm::mat4 light_proj = glm::orthoRH_ZO(-ortho_size, ortho_size, -ortho_size, ortho_size,
+                                                   near_plane, far_plane);
+            light_proj[1][1] *= -1.0f; // Vulkan NDC
+
+            perframe_object.light_space_matrix = light_proj * light_view;
+            const bool shadow_enabled = (dir_light && dir_light->enabled && dir_light->intensity > 0.0f);
+            perframe_object.shadow_params = glm::vec4(0.003f, shadow_enabled ? 1.0f : 0.0f, 0.0f, 0.0f);
+
+            if (m_direct_light_shadow_pass) {
+                m_direct_light_shadow_pass->setLightSpaceMatrix(perframe_object.light_space_matrix);
+            }
+        }
+
         // -----------------------------------------------------------------
         // ECS 驱动绘制列表
         //
@@ -355,10 +401,16 @@ namespace Coconut {
         //     必须在 draw() 之前: command buffer 一旦录入就不能再更新这些 set。
         static_cast<MainCameraPass*>(m_main_camera_pass.get())->updateRuntimeDescriptors();
 
-        // 2. 录制延迟渲染 (G-Buffer + deferred lighting)
+        // 2. 录制延迟渲染
         const uint32_t swapchain_image_index = rhi->getCurrentSwapchainImageIndex();
         const uint32_t frame_index           = rhi->getCurrentFrameIndex();
 
+        // 2a. 方向光阴影贴图 (depth-only)
+        if (m_direct_light_shadow_pass) {
+            m_direct_light_shadow_pass->draw(frame_index);
+        }
+
+        // 2b. G-Buffer + deferred lighting + forward transparent
         static_cast<MainCameraPass *>(m_main_camera_pass.get())
             ->draw(swapchain_image_index, frame_index);
 
