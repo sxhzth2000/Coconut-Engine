@@ -228,8 +228,12 @@ namespace Coconut {
 
             const glm::vec3 origin(world.world_matrix[3]);
             const float depth = glm::dot(camera_position - origin, camera_position - origin);
-            const bool transparent = m_registry.all_of<TransparentTag>(entity);
 
+            // 透明分流下沉到 submesh: 材质是 submesh 级的, 一个模型里
+            // 两者混在一起是常态 (车身不透明 + 车窗 BLEND)。
+            // 之前按实体级 TransparentTag 判定, 导致同一实体只能整体透明,
+            // 玻璃要么被画进 G-Buffer 变成不透明面片, 要么整车都走前向。
+            // 现在 TransparentTag 只作为 UI 过滤/存档标记, 不再参与分流。
             for (const SubMesh& sub : static_mesh.submeshes) {
                 if (sub.index_count == 0) {
                     continue;
@@ -244,7 +248,7 @@ namespace Coconut {
                 draw_call.view_depth     = depth;
                 draw_call.sort_order     = get_order(entity);
 
-                if (transparent) {
+                if (sub.material.alpha_mode == 2) {  // 2 = BLEND
                     transparent_draw_calls.push_back(draw_call);
                 } else {
                     opaque_draw_calls.push_back(draw_call);

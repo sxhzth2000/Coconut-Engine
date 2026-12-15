@@ -133,54 +133,32 @@ void main()
     const vec4 base_color        = base_color_sample * material.base_color_factor;
 
     // -------------------------------------------------------------------------
-    // alpha 来源判定
+    // alpha 来源
     //
-    // base color 贴图无 alpha 通道时 (例如导出成 JPEG), 采样到的 alpha 恒为 1.0,
-    // alphaMode = BLEND 完全失效。这类资源还有一个典型特征: 半透明区域的
-    // diffuse 被烘焙成黑色, 于是画出来就是一块纯黑的不透明面片, 把后面的物体
-    // 彻底遮住。
-    //
-    // 这种情况没有可靠的 alpha 数据可用, 只能按"伪玻璃"处理:
-    //   1) 用一个固定的基础不透明度, 保证能透出后面的物体
-    //   2) 用亮度调制: 黑色区域本来就是全透明的, 亮的地方保留更高的不透明度
-    //   3) diffuse 近黑时补一个中性玻璃基色, 否则反射/环境光乘上黑色仍然是黑
+    // base_color.a 同时包含两处 alpha 来源:
+    //   - baseColorFactor.a : 没有贴图的玻璃件, 透明度就写在这里 (glTF 很常见,
+    //                         例如 vec4(0,0,0,0.25) 的车窗)
+    //   - baseColorTexture.a: 带 alpha 通道的 PNG/TGA (镂空网格、贴图蒙版)
+    // 之前只看贴图 alpha、再用亮度去"猜"透明度, 结果 factor.a = 0.25 的车窗
+    // 被算成约 0.02, 等于完全看不见。
     // -------------------------------------------------------------------------
-    const bool alpha_from_texture = material.has_alpha_texture > 0.5;
-
-    // 无 alpha 的 BLEND 材质才需要兜底
-    const bool needs_alpha_fallback = !alpha_from_texture;
+    const bool has_real_alpha =
+        (material.has_alpha_texture > 0.5) || (material.base_color_factor.a < 0.999);
 
     // -------------------------------------------------------------------------
-    // UI 可调的透明材质不透明度 (frame.camera_near_far.w)
+    // UI 可调的兜底不透明度 (frame.camera_near_far.w)
     //
-    // 这里直接把它当作"目标等效不透明度" (0 = 全透明, 1 = 完全不透明),
-    // 而不是单遍 alpha 的倍率。原因:
-    //   - 双面透明材质分两遍绘制 (先背面、再正面), 两层混合后的等效不透明度是
-    //     target = 1-(1-a)^2, 直接改 a 时观感变化被平方压得几乎看不出来;
-    //   - 让滑杆直接对应最终观感, 用户拖到 0 就是完全透明, 拖到 1 就是不透明,
-    //     整个区间都是有效调节范围。
-    //
-    // 由 target 反解单遍 alpha:  a = 1 - sqrt(1 - target)
+    // 只对"没有真实 alpha"的 BLEND 材质生效 (alpha 恒为 1, 例如 JPEG 烘焙)。
+    // 这里把滑杆当作"目标等效不透明度" (0 = 全透明, 1 = 完全不透明):
+    // 双面材质分两遍绘制, 两层混合后的等效不透明度是 1-(1-a)^2,
+    // 反解单遍 alpha:  a = 1 - sqrt(1 - target)
     // -------------------------------------------------------------------------
-    const float target_opacity  = clamp(frame.camera_near_far.w, 0.0, 1.0);
-    const float per_pass_alpha  = 1.0 - sqrt(max(1.0 - target_opacity, 0.0));
+    const float target_opacity = clamp(frame.camera_near_far.w, 0.0, 1.0);
+    const float per_pass_alpha = 1.0 - sqrt(max(1.0 - target_opacity, 0.0));
 
-    float alpha = per_pass_alpha;
-
-    if (alpha_from_texture)
-    {
-        // 有 alpha 贴图: 用纹理 alpha 做形状调制
-        alpha = per_pass_alpha * base_color.a;
-    }
-    else
-    {
-        // 无 alpha 贴图 (diffuse 被烘焙成黑色): 用亮度区分
-        // "本来就是透明"的黑色区域和真正的实体部分, 黑色区域更透明
-        const float source_luminance = dot(base_color.rgb, vec3(0.2126, 0.7152, 0.0722));
-        const float color_gate       = smoothstep(0.0, 0.25, source_luminance);
-
-        alpha = per_pass_alpha * mix(0.35, 1.0, color_gate);
-    }
+    // 有真实 alpha: 直接用材质值 (两层叠加由硬件混合给出)
+    // 没有: 用滑杆兜底, 保证还能调出"玻璃感"
+    float alpha = has_real_alpha ? base_color.a : per_pass_alpha;
 
     // 2. world normal (法线贴图 + TBN, 背面按双面材质翻转)
     vec3 normal = normalize(in_normal);
@@ -222,20 +200,6 @@ void main()
 
     vec3 albedo = base_color.rgb;
 
-    // 无 alpha 的透明材质: diffuse 被烘焙成黑色, 直接用会让它变成一块黑片。
-    //
-    // 但补偿不能给太亮: 真实玻璃几乎没有漫反射, 可见部分基本来自反射和高光。
-    // 如果补到接近中灰 (0.7 左右), 半透明叠加后会像蒙了一层白雾, 画面发糊。
-    // 这里给一个很弱的冷色基色, 只保证高光和边缘反射有东西可以乘。
-    if (needs_alpha_fallback)
-    {
-        const float albedo_luminance = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-        const float black_gate       = 1.0 - clamp(albedo_luminance / 0.25, 0.0, 1.0);
-
-        // 玻璃基色偏冷、偏暗, 只在近黑处按比例混入
-        albedo = mix(albedo, vec3(0.22, 0.26, 0.30), black_gate * 0.75);
-    }
-
     vec3 color = vec3(0.0);
 
     // 4.1 主方向光
@@ -267,24 +231,16 @@ void main()
     color += emissive_color;
 
     // 4.4 环境光 (与 deferred lighting 一致)
-    //
-    // 玻璃的漫反射应当压得很低: 真实玻璃可见部分主要是反射和透射, 几乎没有
-    // 漫反射。这里如果按普通 PBR 全额加环境光, 而且这还是两遍绘制 (背面+正面)
-    // 各加一次, 叠在钟面上就会形成一层灰白的"雾", 也就是画面发糊的观感。
-    const float ambient_weight = needs_alpha_fallback ? 0.30 : 1.0;
-    color += albedo * frame.light_color.w * occlusion * ambient_weight;
+    color += albedo * frame.light_color.w * occlusion;
 
     // 5. 玻璃/双面透明材质: 掠射角处反射更强、更不透明 (Fresnel)
     //
-    //    边缘增强的范围也跟着 UI 的目标值走, 否则把滑杆拖到 0 时边缘仍然很实,
-    //    看起来像物体没有真正变透明。
-    //    写法: 只把 alpha 往"每遍上限"方向推, 上限由 target_opacity 决定。
+    //    只把 alpha 往"更不透明"方向推, 基数是当前材质 alpha,
+    //    所以 factor alpha = 0.25 的玻璃在边缘最多到 0.4, 不会凭空变成实体。
     const float NdotV   = clamp(dot(N, V), 0.0, 1.0);
     const float fresnel = pow(1.0 - NdotV, 5.0);
 
-    // 掠射角最多把单遍 alpha 提升到 per_pass_alpha 的 1.6 倍,
-    // 且不超过完全不透明; target_opacity = 0 时不会产生任何提升。
-    const float rim_alpha = per_pass_alpha * 1.6;
+    const float rim_alpha = alpha * 1.6;
     alpha = mix(alpha, clamp(rim_alpha, 0.0, 1.0), fresnel);
 
     // 6. 完全透明时直接跳过, 省掉一次混合

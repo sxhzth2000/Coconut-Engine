@@ -1135,6 +1135,12 @@ namespace Coconut {
             entry.material.base_color_factor   = sub.base_color;
             entry.material.metallic_factor     = 0.0f;
             entry.material.roughness_factor    = 0.55f;
+            // 透明属性必须从 glTF 材质复制过来: syncMaterials() 每帧用组件值
+            // 覆盖 GPU uniform, 少了这几行 alpha_mode 会被打回 0 (OPAQUE),
+            // 玻璃就在 G-Buffer 里被画成不透明面片。
+            entry.material.alpha_mode        = sub.alpha_mode;
+            entry.material.double_sided      = sub.double_sided;
+            entry.material.has_alpha_texture = sub.has_alpha_texture;
             // 贴图槽路径留空 = 沿用 glTF 原始贴图 (appendScene 已按材质索引绑定好 view)。
             // 不能用 "gltf" 占位: applyTextureSlotsFromComponents 会把非空路径当文件
             // 去 loadTextureToPool("gltf")，导致 "can't fopen" 报错。
@@ -1145,6 +1151,15 @@ namespace Coconut {
             entry.material.emissive_texture           = "";
             static_mesh.submeshes.push_back(std::move(entry));
         }
+
+        // 有 BLEND 子网格 -> 打上透明标记 (UI 过滤 / 存档用)。
+        const bool any_transparent =
+            std::any_of(submeshes.begin(), submeshes.end(),
+                        [](const RenderResource::AppendedSubMesh& s) { return s.alpha_mode == 2; });
+        if (any_transparent) {
+            registry.emplace_or_replace<TransparentTag>(entity);
+        }
+
         registry.emplace<StaticMeshComponent>(entity, std::move(static_mesh));
 
         const int created = static_cast<int>(submeshes.size());

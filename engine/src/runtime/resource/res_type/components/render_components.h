@@ -25,7 +25,8 @@ namespace Coconut {
         int32_t material_index{-1};
     };
 
-    // 透明标记 (alphaMode == BLEND), 决定走 G-Buffer 还是 forward subpass
+    // 透明标记。注意: 分流已经下沉到 submesh 材质 (alpha_mode == 2),
+    // 这个组件只作为 UI 过滤 / 存档提示, 由几何重建自动维护。
     struct TransparentTag {
     };
 

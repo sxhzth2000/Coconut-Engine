@@ -188,6 +188,12 @@ namespace Coconut {
             int32_t occlusion_texture{-1};
             int32_t emissive_texture{-1};
             glm::vec4 base_color{0.8f};   // glTF 材质的基础色, 供 UI 组件显示
+
+            // 导入材质的透明属性。必须复制进 PBRMaterialComponent, 否则
+            // syncMaterials() 每帧都会用它把 GPU uniform 覆盖回 OPAQUE。
+            uint32_t alpha_mode{0};        // 0: OPAQUE, 1: MASK, 2: BLEND
+            bool     double_sided{false};
+            bool     has_alpha_texture{false};
         };
         bool appendScene(const SceneData& scene,
                          std::vector<AppendedSubMesh>& out_submeshes);

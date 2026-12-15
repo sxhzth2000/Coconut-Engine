@@ -243,7 +243,27 @@ namespace Coconut {
                         sub.material.base_color_factor = submeshes[i].base_color;
                     }
                     sub.material.material_index = submeshes[i].material_index;
+
+                    // 透明属性以素材为准, 永远从刚导入的材质刷新:
+                    // 旧 .cscene 里存的是被覆盖过的 alpha_mode=0 (BUG 时期的存档),
+                    // 保留旧值等于把 bug 一起加载回来。
+                    sub.material.alpha_mode        = submeshes[i].alpha_mode;
+                    sub.material.double_sided      = submeshes[i].double_sided;
+                    sub.material.has_alpha_texture = submeshes[i].has_alpha_texture;
                 }
+            }
+
+            // 透明标记只作为 UI 过滤 / 存档提示: 只要有一个 submesh 是 BLEND,
+            // 实体就带 TransparentTag。真正的 G-Buffer/前向分流看 submesh 的
+            // alpha_mode (见 RenderScene::collectDrawCalls)。
+            const bool any_transparent =
+                std::any_of(recipe.submeshes.begin(), recipe.submeshes.end(),
+                            [](const SubMesh& s) { return s.material.alpha_mode == 2; });
+            const bool has_tag = registry.all_of<TransparentTag>(entity);
+            if (any_transparent && !has_tag) {
+                registry.emplace<TransparentTag>(entity);
+            } else if (!any_transparent && has_tag) {
+                registry.remove<TransparentTag>(entity);
             }
         }
 
@@ -940,6 +960,17 @@ namespace Coconut {
         materials.push_back(mr);
         const int32_t index = static_cast<int32_t>(materials.size()) - 1;
         out_info.base_color = material.base_color_factor;
+
+        // 把透明相关属性一起带出去: 调用方 (loadModel / 几何重建) 要写进
+        // PBRMaterialComponent, 否则 syncMaterials() 会用组件默认的
+        // alpha_mode=0 覆盖掉这里的 2, 玻璃就退化成不透明面片。
+        out_info.alpha_mode   = static_cast<uint32_t>(material.alpha_mode);
+        out_info.double_sided = material.double_sided;
+        // "贴图带 alpha" 只在 base color 贴图真的绑定上时才成立:
+        // 没有贴图时 MaterialData 里的默认值是 true, 会让 shader 误以为
+        // 有可信 alpha (无贴图 + factor.a=1 的 BLEND 材质会变成全不透明)。
+        out_info.has_alpha_texture =
+            (out_info.base_color_texture >= 0) && material.base_color_texture_has_alpha;
 
         LOG_INFO("appendMaterialFull: index={} textures=(bc={},mr={},n={})",
                  index, out_info.base_color_texture, out_info.metallic_roughness_texture,

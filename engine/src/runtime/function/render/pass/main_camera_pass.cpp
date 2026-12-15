@@ -22,7 +22,7 @@ namespace Coconut {
         constexpr vk::Format k_gbuffer_c_format = vk::Format::eR8G8B8A8Srgb;   // albedo
 
         // 说明: 透明/不透明的分流已移到 ECS 侧
-        // (RenderScene::collectDrawCalls 依据 TransparentTag 组件分到
+        // (RenderScene::collectDrawCalls 按 submesh 材质的 alpha_mode 分到
         //  _transparent_draw_calls), 这里不再需要按 alpha_mode 判定。
     }
 
