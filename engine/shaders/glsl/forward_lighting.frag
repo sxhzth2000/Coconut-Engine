@@ -48,6 +48,8 @@ struct MaterialUniformObject
     uint  is_double_sided;
     float alpha_cutoff;
     float has_alpha_texture; // 1: 贴图带 alpha, 0: 贴图无 alpha (JPEG)
+    // x: 世界空间平铺密度 (每米重复次数, 0 = 关闭, 用顶点 UV)
+    vec4  world_uv_tiling;
 };
 
 layout(set = 1, binding = 0) uniform MaterialBuffer
@@ -130,8 +132,35 @@ vec3 acesToneMap(vec3 color)
 
 void main()
 {
+    // 0. 切线空间基 + 贴图坐标
+    vec3 normal = normalize(in_normal);
+
+    if (material.is_double_sided != 0u && !gl_FrontFacing)
+    {
+        normal = -normal;
+    }
+
+    vec3 tangent = in_tangent - normal * dot(normal, in_tangent);
+    const bool has_tangent = length(tangent) > 1e-4;
+    vec3 bitangent = vec3(0.0);
+
+    if (has_tangent)
+    {
+        tangent   = normalize(tangent);
+        bitangent = normalize(cross(normal, tangent));
+    }
+
+    // 普通材质用网格自带 UV; world_uv_tiling.x > 0 的材质 (地面等) 按世界
+    // 位置在切线平面上平铺, 缩放/旋转后纹素密度不变, 贴图自动重复不拉伸。
+    vec2 uv = in_texcoord;
+    if (material.world_uv_tiling.x > 0.0 && has_tangent)
+    {
+        uv = vec2(dot(in_world_position, tangent), dot(in_world_position, bitangent)) *
+             material.world_uv_tiling.x;
+    }
+
     // 1. base color
-    const vec4 base_color_sample = texture(base_color_texture_sampler, in_texcoord);
+    const vec4 base_color_sample = texture(base_color_texture_sampler, uv);
     const vec4 base_color        = base_color_sample * material.base_color_factor;
 
     // -------------------------------------------------------------------------
@@ -162,23 +191,10 @@ void main()
     // 没有: 用滑杆兜底, 保证还能调出"玻璃感"
     float alpha = has_real_alpha ? base_color.a : per_pass_alpha;
 
-    // 2. world normal (法线贴图 + TBN, 背面按双面材质翻转)
-    vec3 normal = normalize(in_normal);
-
-    if (material.is_double_sided != 0u && !gl_FrontFacing)
+    // 2. world normal (法线贴图 + TBN)
+    if (has_tangent)
     {
-        normal = -normal;
-    }
-
-    vec3 tangent = in_tangent - normal * dot(normal, in_tangent);
-
-    if (length(tangent) > 1e-4)
-    {
-        tangent = normalize(tangent);
-
-        const vec3 bitangent = normalize(cross(normal, tangent));
-
-        vec3 tangent_space_normal = texture(normal_texture_sampler, in_texcoord).xyz * 2.0 - 1.0;
+        vec3 tangent_space_normal = texture(normal_texture_sampler, uv).xyz * 2.0 - 1.0;
         tangent_space_normal.xy *= material.normal_scale;
 
         normal = normalize(mat3(tangent, bitangent, normal) * tangent_space_normal);
@@ -188,13 +204,13 @@ void main()
     //    注意: glTF 的 metallicFactor / roughnessFactor 缺省值是 1.0,
     //    真实数值基本都来自贴图通道, 所以判定材质类型必须用这里的乘积结果,
     //    不能用 CPU 端传入的因子。
-    const vec2 metallic_roughness = texture(metallic_roughness_texture_sampler, in_texcoord).yz;
+    const vec2 metallic_roughness = texture(metallic_roughness_texture_sampler, uv).yz;
 
     const float metallic  = clamp(metallic_roughness.y * material.metallic_factor, 0.0, 1.0);
     const float roughness = clamp(metallic_roughness.x * material.roughness_factor, 0.04, 1.0);
 
     const float occlusion =
-        texture(occlusion_texture_sampler, in_texcoord).r * material.occlusion_strength;
+        texture(occlusion_texture_sampler, uv).r * material.occlusion_strength;
 
     // 4. 前向光照 (与 deferred lighting 使用相同的 BRDF)
     const vec3 N = normal;
@@ -229,7 +245,7 @@ void main()
 
     // 4.3 自发光
     const vec3 emissive_color =
-        texture(emissive_color_texture_sampler, in_texcoord).rgb * material.emissive_factor.rgb;
+        texture(emissive_color_texture_sampler, uv).rgb * material.emissive_factor.rgb;
     color += emissive_color;
 
     // 4.4 环境光 (与 deferred lighting 一致)

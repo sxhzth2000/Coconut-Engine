@@ -30,6 +30,8 @@ namespace Coconut {
         glm::mat4    world_matrix{1.0f};
         float        view_depth{0.0f};  // 与相机距离平方, 用于透明排序
         uint32_t     sort_order{0};     // 显式绘制顺序 (来自 SceneOrderComponent)
+        // 蒙皮网格所属 skin 下标 (-1 = 非蒙皮, 顶点流权重全 0, 不做蒙皮变换)
+        int32_t      skin_index{-1};
     };
 
     class RenderScene {

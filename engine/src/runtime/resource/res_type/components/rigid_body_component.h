@@ -35,12 +35,17 @@ namespace Coconut {
         RigidBodyMotionType motion_type{RigidBodyMotionType::Dynamic};
         RigidBodyShapeType  shape_type{RigidBodyShapeType::Box};
 
-        // Box: 半尺寸
+        // Box: 半尺寸 (相对 collider_offset 中心)
         glm::vec3 half_extents{0.5f};
         // Sphere / Capsule / Cylinder: 半径
         float radius{0.5f};
         // Capsule / Cylinder: 圆柱段半高
         float half_height{0.5f};
+
+        // 碰撞体中心相对实体原点的偏移 (本地空间, 跟随实体缩放)。
+        // 用于原点不在几何中心的资产: 导入模型 (原点在底面) / 地面薄盒 (顶面贴合平面网格)。
+        // 碰撞体自身的中心仍在偏移后的位置；物理刚体的原点/写出位置仍是实体原点。
+        glm::vec3 collider_offset{0.0f};
 
         // 质量 (仅动态刚体使用)
         float mass{1.0f};

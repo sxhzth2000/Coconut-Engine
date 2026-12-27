@@ -515,6 +515,7 @@ namespace Coconut{
         ret_context["motion_type"] = Serializer::write(instance.motion_type);
         ret_context["shape_type"] = Serializer::write(instance.shape_type);
         ret_context["half_extents"] = Serializer::write(instance.half_extents);
+        ret_context["collider_offset"] = Serializer::write(instance.collider_offset);
         ret_context["radius"] = Serializer::write(instance.radius);
         ret_context["half_height"] = Serializer::write(instance.half_height);
         ret_context["mass"] = Serializer::write(instance.mass);
@@ -539,6 +540,9 @@ namespace Coconut{
         }
         if(!json_context["half_extents"].is_null()){
             Serializer::read(json_context["half_extents"], instance.half_extents);
+        }
+        if(!json_context["collider_offset"].is_null()){
+            Serializer::read(json_context["collider_offset"], instance.collider_offset);
         }
         if(!json_context["radius"].is_null()){
             Serializer::read(json_context["radius"], instance.radius);

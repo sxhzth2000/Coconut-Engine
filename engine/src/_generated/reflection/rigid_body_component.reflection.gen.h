@@ -38,6 +38,11 @@ namespace TypeFieldReflectionOparator{
         static void set_half_extents(void* instance, void* field_value){ static_cast<RigidBodyComponent*>(instance)->half_extents = *static_cast<glm::vec3*>(field_value);}
         static void* get_half_extents(void* instance){ return static_cast<void*>(&(static_cast<RigidBodyComponent*>(instance)->half_extents));}
         static bool isArray_half_extents(){ return false; }
+        static const char* getFieldName_collider_offset(){ return "collider_offset";}
+        static const char* getFieldTypeName_collider_offset(){ return "glm::vec3";}
+        static void set_collider_offset(void* instance, void* field_value){ static_cast<RigidBodyComponent*>(instance)->collider_offset = *static_cast<glm::vec3*>(field_value);}
+        static void* get_collider_offset(void* instance){ return static_cast<void*>(&(static_cast<RigidBodyComponent*>(instance)->collider_offset));}
+        static bool isArray_collider_offset(){ return false; }
         static const char* getFieldName_radius(){ return "radius";}
         static const char* getFieldTypeName_radius(){ return "float";}
         static void set_radius(void* instance, void* field_value){ static_cast<RigidBodyComponent*>(instance)->radius = *static_cast<float*>(field_value);}
@@ -120,6 +125,14 @@ namespace TypeFieldReflectionOparator{
             &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::getFieldTypeName_half_extents,
             &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::isArray_half_extents);
         REGISTER_FIELD_TO_MAP("RigidBodyComponent", field_function_tuple_half_extents);
+        FieldFunctionTuple* field_function_tuple_collider_offset=new FieldFunctionTuple(
+            &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::set_collider_offset,
+            &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::get_collider_offset,
+            &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::getClassName,
+            &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::getFieldName_collider_offset,
+            &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::getFieldTypeName_collider_offset,
+            &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::isArray_collider_offset);
+        REGISTER_FIELD_TO_MAP("RigidBodyComponent", field_function_tuple_collider_offset);
         FieldFunctionTuple* field_function_tuple_radius=new FieldFunctionTuple(
             &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::set_radius,
             &TypeFieldReflectionOparator::TypeRigidBodyComponentOperator::get_radius,

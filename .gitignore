@@ -45,7 +45,7 @@ Makefile
 *.dylib
 *.dSYM/
 *.su
-
+*.*
 # --- libclang 预编译二进制 (反射工具依赖, 但不入库) ---------------------------
 # engine/src/meta_parser/3rd_party/LLVM 下的 libclang 共约 238MB:
 #   bin/Linux/libclang.so.12   95MB

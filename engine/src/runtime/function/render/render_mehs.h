@@ -35,10 +35,17 @@ namespace Coconut {
         glm::vec4 texcoord{0.0f, 0.0f, 0.0f, 0.0f};
     };
 
+    // 蒙皮顶点流: 4 个关节下标 + 4 个权重 (float 存储, 非蒙皮顶点全 0)
+    struct MeshVertexSkin
+    {
+        glm::vec4 joints{0.0f, 0.0f, 0.0f, 0.0f};
+        glm::vec4 weights{0.0f, 0.0f, 0.0f, 0.0f};
+    };
+
     struct MeshVertex
     {
-        static constexpr uint32_t binding_count = 3;
-        static constexpr uint32_t attribute_count = 4;
+        static constexpr uint32_t binding_count = 4;
+        static constexpr uint32_t attribute_count = 6;
 
         static std::array<vk::VertexInputBindingDescription, binding_count> getBindingDescriptions()
         {
@@ -58,6 +65,11 @@ namespace Coconut {
             binding_descriptions[2].binding = 2;
             binding_descriptions[2].stride = sizeof(MeshVertexUV);
             binding_descriptions[2].inputRate = vk::VertexInputRate::eVertex;
+
+            // binding 3: skin (joint indices + weights)
+            binding_descriptions[3].binding = 3;
+            binding_descriptions[3].stride = sizeof(MeshVertexSkin);
+            binding_descriptions[3].inputRate = vk::VertexInputRate::eVertex;
 
             return binding_descriptions;
         }
@@ -89,6 +101,18 @@ namespace Coconut {
             attribute_descriptions[3].location = 3;
             attribute_descriptions[3].format = vk::Format::eR32G32B32A32Sfloat;
             attribute_descriptions[3].offset = offsetof(MeshVertexUV, texcoord);
+
+            // location 4: joint indices (float4, 表示 0..63 的关节下标)
+            attribute_descriptions[4].binding = 3;
+            attribute_descriptions[4].location = 4;
+            attribute_descriptions[4].format = vk::Format::eR32G32B32A32Sfloat;
+            attribute_descriptions[4].offset = offsetof(MeshVertexSkin, joints);
+
+            // location 5: skin weights
+            attribute_descriptions[5].binding = 3;
+            attribute_descriptions[5].location = 5;
+            attribute_descriptions[5].format = vk::Format::eR32G32B32A32Sfloat;
+            attribute_descriptions[5].offset = offsetof(MeshVertexSkin, weights);
 
             return attribute_descriptions;
         }

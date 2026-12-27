@@ -14,12 +14,20 @@
 
 namespace Coconut {
 
+    // 单次 draw call 最多上传的骨骼数 (GPU 端 bone_matrices 数组长度),
+    // 必须与 render_common.h 的 k_max_bones_per_draw 和 mesh.vert 保持一致。
+    constexpr uint32_t k_max_skeleton_joints = 64;
+
     // 顶点数据结构 (CPU 端, 加载后会被拆分成多个 GPU 顶点流)
     struct MeshVertexData {
         glm::vec3 position;
         glm::vec3 normal;
         glm::vec2 uv;
         glm::vec3 tangent;
+        // 蒙皮: 4 个关节下标 (glTF skin.joints 数组的下标) + 4 个权重。
+        // 无蒙皮顶点保持 0 (weights 全 0 时 shader 跳过蒙皮变换)。
+        glm::vec4 joint_indices{0.0f};
+        glm::vec4 weights{0.0f};
     };
 
 
@@ -39,6 +47,11 @@ namespace Coconut {
 
         // 可选：节点变换
         glm::mat4 m_local_transform = glm::mat4(1.0f);
+
+        // 蒙皮网格所属 skin 下标 (-1 = 非蒙皮网格)。
+        // 蒙皮网格按 glTF 规范忽略网格节点自身变换, 顶点保持网格局部坐标,
+        // 由 SkeletonComponent 的 skin_matrix 完成绑定空间 -> 模型空间变换。
+        int32_t skin_index = -1;
     };
 
 
@@ -161,6 +174,10 @@ namespace Coconut {
         int32_t target_node{-1};
         Path    path{Path::Translation};
 
+        // 0 = LINEAR, 1 = STEP, 2 = CUBICSPLINE
+        // CUBICSPLINE 时 values 每个关键帧存 3 组 (in-tangent, value, out-tangent)
+        uint8_t interpolation{0};
+
         // 关键帧时间 (秒), 长度 = keyframe_count
         std::vector<float> times;
 
@@ -228,6 +245,9 @@ namespace Coconut {
         // 骨骼 (蒙皮)
         // ---------------------------------------------------------------------
         std::vector<SkeletonData> skins;
+
+        // 导入时归一化掉的缩放 (与网格/骨骼空间一致), 骨骼构建时用它统一单位
+        float import_scale = 1.0f;
     };
 
 

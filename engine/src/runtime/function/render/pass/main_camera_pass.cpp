@@ -1582,12 +1582,13 @@ namespace Coconut {
         m_rhi->cmdBindPipeline(command_buffer, vk::PipelineBindPoint::eGraphics,
                                m_render_pipelines[_render_pipeline_type_mesh_gbuffer].pipeline);
 
-        // 2. vertex / index buffers (3 个独立顶点流)
+        // 2. vertex / index buffers (4 个独立顶点流: position / normal+tangent / uv / skin)
         std::vector<vk::Buffer> vertex_buffers = {
             mesh_buffer._vertex_position_buffer._buffer_,
             mesh_buffer._vertex_normal_tangent_buffer._buffer_,
-            mesh_buffer._vertex_uv_buffer._buffer_};
-        std::vector<vk::DeviceSize> vertex_offsets = {0, 0, 0};
+            mesh_buffer._vertex_uv_buffer._buffer_,
+            mesh_buffer._vertex_skin_buffer._buffer_};
+        std::vector<vk::DeviceSize> vertex_offsets = {0, 0, 0, 0};
 
         m_rhi->cmdBindVertexBuffers(command_buffer, 0, vertex_buffers, vertex_offsets);
         m_rhi->cmdBindIndexBuffer(command_buffer, mesh_buffer._index_buffer._buffer_,
@@ -1701,8 +1702,9 @@ namespace Coconut {
         std::vector<vk::Buffer> vertex_buffers = {
             mesh_buffer._vertex_position_buffer._buffer_,
             mesh_buffer._vertex_normal_tangent_buffer._buffer_,
-            mesh_buffer._vertex_uv_buffer._buffer_};
-        std::vector<vk::DeviceSize> vertex_offsets = {0, 0, 0};
+            mesh_buffer._vertex_uv_buffer._buffer_,
+            mesh_buffer._vertex_skin_buffer._buffer_};
+        std::vector<vk::DeviceSize> vertex_offsets = {0, 0, 0, 0};
 
         // 3. 分两遍绘制双面透明材质 (与 Unreal/Unity 的透明双面处理一致):
         //    第 1 遍: 只画背面, 先铺出透过玻璃看到的内壁

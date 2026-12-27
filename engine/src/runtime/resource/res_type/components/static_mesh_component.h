@@ -25,6 +25,11 @@ namespace Coconut {
         // 子网格局部变换 (相对父实体 Transform)。默认单位矩阵 = 无额外偏移。
         glm::mat4 local_transform{1.0f};
 
+        // 蒙皮网格所属 glTF skin 下标 (-1 = 非蒙皮网格)。
+        // 蒙皮网格的 local_transform 为单位矩阵, 顶点绑定空间变换由
+        // 实体上的 SkeletonComponent 经 GPU bone_matrices 完成。
+        int32_t skin_index{-1};
+
         // 材质 (PBR 参数 + 贴图槽路径)。每个 submesh 独立一份。
         PBRMaterialComponent material;
     };

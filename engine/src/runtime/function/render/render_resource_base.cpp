@@ -90,6 +90,59 @@ namespace Coconut {
             return glm::vec2(value[0], value[1]);
         }
 
+        size_t accessorComponentSize(int component_type) {
+            switch (component_type) {
+                case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
+                case TINYGLTF_COMPONENT_TYPE_BYTE:
+                    return 1;
+                case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
+                case TINYGLTF_COMPONENT_TYPE_SHORT:
+                    return 2;
+                case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
+                case TINYGLTF_COMPONENT_TYPE_INT:
+                case TINYGLTF_COMPONENT_TYPE_FLOAT:
+                    return 4;
+                default:
+                    return 4;
+            }
+        }
+
+        // 读取 VEC4 访问器元素 (JOINTS_0 / WEIGHTS_0)。
+        // normalize_integer: 整数分量按最大可表示值归一化 (WEIGHTS 需要, JOINTS 不需要)。
+        glm::vec4 readVec4Element(const AccessorView& view, const tinygltf::Accessor& accessor,
+                                  size_t index, bool normalize_integer) {
+            glm::vec4 out(0.0f);
+            if (!view.valid || index >= accessor.count) {
+                return out;
+            }
+
+            const unsigned char* element = view.data + index * view.stride;
+
+            for (int c = 0; c < 4; ++c) {
+                switch (accessor.componentType) {
+                    case TINYGLTF_COMPONENT_TYPE_FLOAT:
+                        out[c] = reinterpret_cast<const float*>(element)[c];
+                        break;
+                    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE: {
+                        const float v = static_cast<float>(
+                            reinterpret_cast<const uint8_t*>(element)[c]);
+                        out[c] = normalize_integer ? v / 255.0f : v;
+                        break;
+                    }
+                    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT: {
+                        const float v = static_cast<float>(
+                            reinterpret_cast<const uint16_t*>(element)[c]);
+                        out[c] = normalize_integer ? v / 65535.0f : v;
+                        break;
+                    }
+                    default:
+                        out[c] = 0.0f;
+                        break;
+                }
+            }
+            return out;
+        }
+
         std::vector<uint32_t> readIndices(const tinygltf::Model& model, int accessor_index) {
             std::vector<uint32_t> indices;
 
@@ -460,13 +513,31 @@ namespace Coconut {
         // ---------------------------------------------------------------------
         // 节点 / 网格
         // ---------------------------------------------------------------------
+        struct MeshInstanceDesc {
+            int        mesh_index{-1};
+            int        skin_index{-1};
+            glm::mat4  world{1.0f};
+        };
+
         auto appendMesh = [&](const tinygltf::Mesh& gltf_mesh, const glm::mat4& world_transform,
-                              float import_scale) {
+                              float import_scale, int skin_index) {
             StaticMeshData mesh_data;
 
             // 去掉导入时归一化掉的那部分单位换算缩放 (见下方 "导入缩放归一化")。
             // 矩阵除以均匀缩放等价于左乘 scale(1/s), 只影响长度, 不改变旋转。
             const glm::mat4 node_world = world_transform / import_scale;
+
+            // 蒙皮网格: 按 glTF 规范忽略网格节点自身变换, 顶点保持网格局部坐标,
+            // 由 SkeletonComponent 的 skin_matrix 完成绑定空间 -> 模型空间变换。
+            const bool  is_skinned = (skin_index >= 0);
+            const glm::mat4 render_transform = is_skinned ? glm::mat4(1.0f) : node_world;
+
+            // 该 skin 的关节数 (用于裁剪非法关节下标)
+            int joint_limit = static_cast<int>(k_max_skeleton_joints);
+            if (is_skinned && skin_index < static_cast<int>(model.skins.size())) {
+                joint_limit = std::min<int>(
+                    joint_limit, static_cast<int>(model.skins[static_cast<size_t>(skin_index)].joints.size()));
+            }
 
             auto vertices = std::make_shared<std::vector<MeshVertexData>>();
             auto indices  = std::make_shared<std::vector<uint32_t>>();
@@ -507,6 +578,30 @@ namespace Coconut {
                     tangent_view = getAccessorView(model, it->second, sizeof(float) * 4);
                 }
 
+                // 蒙皮属性 JOINTS_0 / WEIGHTS_0
+                const tinygltf::Accessor* joints_accessor  = nullptr;
+                const tinygltf::Accessor* weights_accessor = nullptr;
+                AccessorView              joints_view;
+                AccessorView              weights_view;
+                if (const auto it = primitive.attributes.find("JOINTS_0");
+                    it != primitive.attributes.end() &&
+                    it->second >= 0 &&
+                    it->second < static_cast<int>(model.accessors.size())) {
+                    joints_accessor = &model.accessors[it->second];
+                    joints_view = getAccessorView(model, it->second,
+                                                  4 * accessorComponentSize(joints_accessor->componentType));
+                }
+                if (const auto it = primitive.attributes.find("WEIGHTS_0");
+                    it != primitive.attributes.end() &&
+                    it->second >= 0 &&
+                    it->second < static_cast<int>(model.accessors.size())) {
+                    weights_accessor = &model.accessors[it->second];
+                    weights_view = getAccessorView(model, it->second,
+                                                   4 * accessorComponentSize(weights_accessor->componentType));
+                }
+                const bool has_skin_attributes =
+                    joints_view.valid && weights_view.valid && joints_accessor && weights_accessor;
+
                 std::vector<uint32_t> primitive_indices = readIndices(model, primitive.indices);
 
                 const size_t vertex_count = position_accessor.count;
@@ -535,6 +630,41 @@ namespace Coconut {
                         vertex.tangent = readVec3(tangent_view, i);
                     } else {
                         vertex.tangent = glm::vec3(0.0f);
+                    }
+
+                    // 蒙皮权重/关节下标 (无蒙皮属性或非蒙皮网格保持 0)
+                    if (has_skin_attributes) {
+                        glm::vec4 joint_indices =
+                            readVec4Element(joints_view, *joints_accessor, i, false);
+                        glm::vec4 weights = readVec4Element(
+                            weights_view, *weights_accessor, i,
+                            weights_accessor->componentType != TINYGLTF_COMPONENT_TYPE_FLOAT);
+
+                        const float weight_sum =
+                            weights.x + weights.y + weights.z + weights.w;
+                        if (weight_sum > 1.0e-6f) {
+                            weights /= weight_sum;
+
+                            // 关节下标必须是 [0, joint_limit) 内的整数; 越界置 0 并丢弃该权重
+                            for (int c = 0; c < 4; ++c) {
+                                const int index =
+                                    static_cast<int>(std::lround(joint_indices[c]));
+                                if (index < 0 || index >= joint_limit) {
+                                    joint_indices[c] = 0.0f;
+                                    weights[c]       = 0.0f;
+                                } else {
+                                    joint_indices[c] = static_cast<float>(index);
+                                }
+                            }
+
+                            const float valid_sum =
+                                weights.x + weights.y + weights.z + weights.w;
+                            if (valid_sum > 1.0e-6f) {
+                                weights /= valid_sum;
+                                vertex.joint_indices = joint_indices;
+                                vertex.weights       = weights;
+                            }
+                        }
                     }
 
                     primitive_vertices[i] = vertex;
@@ -592,7 +722,7 @@ namespace Coconut {
                     (primitive.material >= 0 && primitive.material < static_cast<int>(scene.materials.size()))
                         ? primitive.material
                         : -1;
-                submesh.model_matrix = node_world;
+                submesh.model_matrix = render_transform;
 
                 mesh_data.m_submeshes.push_back(submesh);
             }
@@ -603,7 +733,8 @@ namespace Coconut {
 
             mesh_data.m_vertex_buffer_data   = vertices;
             mesh_data.m_index_buffer_data    = indices;
-            mesh_data.m_local_transform      = node_world;
+            mesh_data.m_local_transform      = render_transform;
+            mesh_data.skin_index             = skin_index;
 
             scene.meshes.push_back(std::move(mesh_data));
         };
@@ -611,7 +742,7 @@ namespace Coconut {
         // ---------------------------------------------------------------------
         // 先收集所有 (mesh, 世界变换) 实例, 再统一决定导入缩放。
         // ---------------------------------------------------------------------
-        std::vector<std::pair<int, glm::mat4>> mesh_instances;
+        std::vector<MeshInstanceDesc> mesh_instances;
 
         std::function<void(int, const glm::mat4&)> collectNode =
             [&](int node_index, const glm::mat4& parent_transform) {
@@ -624,7 +755,7 @@ namespace Coconut {
                 const glm::mat4 world_transform = parent_transform * getNodeLocalTransform(node);
 
                 if (node.mesh >= 0 && node.mesh < static_cast<int>(model.meshes.size())) {
-                    mesh_instances.emplace_back(node.mesh, world_transform);
+                    mesh_instances.push_back({node.mesh, node.skin, world_transform});
                 }
 
                 for (int child : node.children) {
@@ -652,7 +783,7 @@ namespace Coconut {
                 std::vector<float> scales;
                 scales.reserve(mesh_instances.size());
                 for (const auto& instance : mesh_instances) {
-                    scales.push_back(getUniformScale(instance.second));
+                    scales.push_back(getUniformScale(instance.world));
                 }
 
                 const size_t middle = scales.size() / 2;
@@ -670,8 +801,11 @@ namespace Coconut {
                          resolved_path, import_scale);
             }
 
-            for (const auto& [mesh_index, world] : mesh_instances) {
-                appendMesh(model.meshes[mesh_index], world, import_scale);
+            scene.import_scale = import_scale;
+
+            for (const MeshInstanceDesc& instance : mesh_instances) {
+                appendMesh(model.meshes[instance.mesh_index], instance.world, import_scale,
+                           instance.skin_index);
             }
 
             // 记录节点层级信息 (供后续 ECS/场景图使用)
@@ -716,6 +850,13 @@ namespace Coconut {
 
                 AnimationChannel channel;
                 channel.target_node = gltf_channel.target_node;
+                if (sampler.interpolation == "STEP") {
+                    channel.interpolation = 1;
+                } else if (sampler.interpolation == "CUBICSPLINE") {
+                    channel.interpolation = 2;
+                } else {
+                    channel.interpolation = 0;
+                }
 
                 if (gltf_channel.target_path == "translation") {
                     channel.path            = AnimationChannel::Path::Translation;

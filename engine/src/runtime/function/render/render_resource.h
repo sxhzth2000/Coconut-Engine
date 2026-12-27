@@ -16,6 +16,7 @@
 #include "render_mehs.h"
 #include "render_resource_base.h"
 #include "runtime/function/render/render_scene.h"
+#include "runtime/resource/res_type/components/static_mesh_component.h"
 #include "runtime/resource/res_type/types.h"
 
 namespace Coconut {
@@ -43,11 +44,12 @@ namespace Coconut {
         void*         _mappedData = nullptr;
     };
 
-    // 3 个独立顶点流 + 1 个索引缓冲
+    // 4 个独立顶点流 (position / normal+tangent / uv / skin) + 1 个索引缓冲
     struct VulkanMeshBuffer {
         VmaBuffer _vertex_position_buffer;
         VmaBuffer _vertex_normal_tangent_buffer;
         VmaBuffer _vertex_uv_buffer;
+        VmaBuffer _vertex_skin_buffer;
         VmaBuffer _index_buffer;
     };
 
@@ -181,6 +183,9 @@ namespace Coconut {
             // 带自身 TRS 的节点会全部堆到模型原点那一份姿态上。
             glm::mat4 local_transform{1.0f};
 
+            // 蒙皮网格所属 skin 下标 (-1 = 非蒙皮网格)
+            int32_t skin_index{-1};
+
             // 导入材质的透明属性。必须复制进 PBRMaterialComponent, 否则
             // syncMaterials() 每帧都会用它把 GPU uniform 覆盖回 OPAQUE。
             uint32_t alpha_mode{0};        // 0: OPAQUE, 1: MASK, 2: BLEND
@@ -240,14 +245,25 @@ namespace Coconut {
         // 需要在 GPU 侧重新加载并绑定。
         void applyTextureSlotsFromComponents();
 
+        // 计算 StaticMesh 在实体本地空间的 AABB:
+        //   traverse 每个 submesh 的索引范围, 取 CPU 镜像顶点 × submesh.local_transform 的并集。
+        //   导入模型用它自动生成匹配的碰撞体 (half_extents = 半尺寸, collider_offset = 中心)。
+        //   蒙皮网格传入 skeleton 时会先按当前姿态 skin_matrix 蒙皮再取包围盒。
+        // 返回 false 表示没有任何有效顶点 (CPU 镜像尚未建立该网格)。
+        bool computeLocalBounds(const StaticMeshComponent& mesh, glm::vec3& out_min,
+                                glm::vec3& out_max,
+                                const SkeletonComponent* skeleton = nullptr) const;
+
         // 顶点/索引总数 (追加图元后更新)
         uint32_t vertexCount() const { return m_global_render_resource._vertex_count; }
         uint32_t indexCount() const;
 
         // 每帧更新 per-frame / per-draw 数据 (frame_index 决定写入哪一帧的区域)
+        // bone_matrices[i] 是第 i 个 draw call 的蒙皮矩阵 (空 = 非蒙皮)。
         void updatePerFrameData(uint32_t frame_index,
                                 const MeshPerframeStorageBufferObject& perframe_object,
-                                const std::vector<glm::mat4>&         model_matrices);
+                                const std::vector<glm::mat4>&         model_matrices,
+                                const std::vector<std::vector<glm::mat4>>& bone_matrices);
 
         // global rendering resource, include IBL data, global storage buffer
         GlobalRenderResource m_global_render_resource;
@@ -279,6 +295,7 @@ namespace Coconut {
         std::vector<MeshVertexPosition>      m_cpu_positions;
         std::vector<MeshVertexNormalTangent> m_cpu_normal_tangents;
         std::vector<MeshVertexUV>            m_cpu_uvs;
+        std::vector<MeshVertexSkin>          m_cpu_skins;
         std::vector<uint32_t>                m_cpu_indices;
 
         // 把 CPU 镜像整体上传到 GPU (旧缓冲进入延迟销毁队列)

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include <glm/gtc/type_ptr.hpp>
@@ -95,6 +96,77 @@ namespace Coconut {
         rebuildGeometryFromRecipes(asset_manager);
         // 重建又入队了一批旧资源, 再次归还 (本帧尚未录制命令, 安全)。
         flushPendingBufferDestroys();
+    }
+
+    bool RenderResource::computeLocalBounds(const StaticMeshComponent& mesh, glm::vec3& out_min,
+                                            glm::vec3& out_max,
+                                            const SkeletonComponent* skeleton) const {
+        bool      any = false;
+        glm::vec3 bounds_min(std::numeric_limits<float>::max());
+        glm::vec3 bounds_max(std::numeric_limits<float>::lowest());
+
+        for (const SubMesh& sub : mesh.submeshes) {
+            if (sub.index_count == 0) {
+                continue;
+            }
+            const size_t begin = sub.index_start;
+            const size_t end   = begin + static_cast<size_t>(sub.index_count);
+            if (end > m_cpu_indices.size()) {
+                continue;
+            }
+
+            const bool use_skin = (sub.skin_index >= 0) && (skeleton != nullptr) &&
+                                  !skeleton->joints.empty();
+
+            for (size_t i = begin; i < end; ++i) {
+                const uint32_t vertex_index = m_cpu_indices[i];
+                if (vertex_index >= m_cpu_positions.size()) {
+                    continue;
+                }
+                glm::vec4 local_pos = m_cpu_positions[vertex_index].position;
+
+                if (use_skin && vertex_index < m_cpu_skins.size()) {
+                    const MeshVertexSkin& skin = m_cpu_skins[vertex_index];
+                    const float weight_sum =
+                        skin.weights.x + skin.weights.y + skin.weights.z + skin.weights.w;
+                    if (weight_sum > 1e-5f) {
+                        glm::vec4 skinned(0.0f);
+                        float     used_weight = 0.0f;
+                        for (int c = 0; c < 4; ++c) {
+                            const float weight = skin.weights[c];
+                            if (weight <= 0.0f) {
+                                continue;
+                            }
+                            const int32_t joint =
+                                static_cast<int32_t>(std::lround(skin.joints[c]));
+                            if (joint < 0 ||
+                                joint >= static_cast<int32_t>(skeleton->joints.size())) {
+                                continue;
+                            }
+                            skinned += weight *
+                                       (skeleton->joints[static_cast<size_t>(joint)].skin_matrix *
+                                        local_pos);
+                            used_weight += weight;
+                        }
+                        if (used_weight > 1e-5f) {
+                            local_pos = skinned / used_weight;
+                        }
+                    }
+                }
+
+                const glm::vec3 pos = glm::vec3(sub.local_transform * local_pos);
+                bounds_min = glm::min(bounds_min, pos);
+                bounds_max = glm::max(bounds_max, pos);
+                any        = true;
+            }
+        }
+
+        if (!any) {
+            return false;
+        }
+        out_min = bounds_min;
+        out_max = bounds_max;
+        return true;
     }
 
     void RenderResource::rebuildGeometryFromRecipes(ResourceManager* asset_manager) {
@@ -199,6 +271,7 @@ namespace Coconut {
                     sub.index_count = submeshes[i].index_count;
                     // 节点世界变换每次都从素材刷新 (旧存档里是单位矩阵)。
                     sub.local_transform = submeshes[i].local_transform;
+                    sub.skin_index      = submeshes[i].skin_index;
 
                     // 保留旧 submesh 的材质编辑 (若数量匹配), 否则用 glTF 默认
                     if (i < old_subs.size()) {
@@ -214,6 +287,48 @@ namespace Coconut {
                     sub.material.alpha_mode        = submeshes[i].alpha_mode;
                     sub.material.double_sided      = submeshes[i].double_sided;
                     sub.material.has_alpha_texture = submeshes[i].has_alpha_texture;
+                }
+
+                // 蒙皮网格: 若实体还没有骨骼组件 (旧 .cscene 或首次导入),
+                // 从素材的 skin 构建绑定姿态。已有 SkeletonComponent (存档恢复)
+                // 则保留用户编辑过的局部姿态。
+                int32_t skin_index = -1;
+                for (const AppendedSubMesh& s : submeshes) {
+                    if (s.skin_index >= 0) {
+                        skin_index = s.skin_index;
+                        break;
+                    }
+                }
+                if (skin_index >= 0 && !registry.all_of<SkeletonComponent>(entity)) {
+                    SkeletonComponent skeleton;
+                    if (buildSkeletonFromScene(*scene_data, skin_index, skeleton)) {
+                        registry.emplace<SkeletonComponent>(entity, std::move(skeleton));
+                        LOG_INFO("rebuildGeometryFromRecipes: built skeleton '{}' ({} joints, {} animations) for entity",
+                                 registry.get<SkeletonComponent>(entity).name,
+                                 registry.get<SkeletonComponent>(entity).joints.size(),
+                                 registry.get<SkeletonComponent>(entity).animations.size());
+                    } else {
+                        LOG_WARN("rebuildGeometryFromRecipes: failed to build skeleton (skin {}) from '{}'",
+                                 skin_index, recipe.source_path);
+                    }
+                } else if (skin_index >= 0) {
+                    // 存档恢复的 SkeletonComponent 不包含动画轨道 (避免重复存储大段关键帧),
+                    // 这里从素材补挂动画并恢复存档中的播放状态。
+                    SkeletonComponent& skeleton = registry.get<SkeletonComponent>(entity);
+                    if (skeleton.animations.empty()) {
+                        buildSkeletonAnimationsFromScene(*scene_data, skin_index, skeleton);
+                        const bool has_clip =
+                            skeleton.current_animation >= 0 &&
+                            skeleton.current_animation <
+                                static_cast<int32_t>(skeleton.animations.size());
+                        if (has_clip) {
+                            applySkeletonAnimationAt(skeleton, skeleton.current_time);
+                        } else {
+                            updateSkeletonPose(skeleton);
+                        }
+                        LOG_INFO("rebuildGeometryFromRecipes: attached {} animations to skeleton '{}' for entity",
+                                 skeleton.animations.size(), skeleton.name);
+                    }
                 }
             }
 
@@ -299,6 +414,7 @@ namespace Coconut {
         m_cpu_positions.clear();
         m_cpu_normal_tangents.clear();
         m_cpu_uvs.clear();
+        m_cpu_skins.clear();
         m_cpu_indices.clear();
         rebuildMeshBuffers();  // 旧 mesh buffer 进入延迟销毁队列
 
@@ -683,6 +799,15 @@ namespace Coconut {
                 expected.alpha_cutoff       = pbr.alpha_cutoff;
                 expected.has_alpha_texture  = pbr.has_alpha_texture ? 1.0f : 0.0f;
 
+                // 平面图元 (地面/地板): 启用世界空间平铺, 0.5 次/米 = 一张贴图铺 2m。
+                // 顶点 UV 在平面被放大后会被整体拉伸, 改用世界坐标投影后无论实体
+                // 怎么缩放/旋转, 纹素密度都保持不变, 纹理自动重复。
+                const bool is_plane_primitive =
+                    static_mesh.source == GeometrySource::Primitive &&
+                    static_cast<GeometryType>(static_mesh.primitive_type) == GeometryType::Plane;
+                expected.world_uv_tiling =
+                    is_plane_primitive ? glm::vec4(0.5f, 0.0f, 0.0f, 0.0f) : glm::vec4(0.0f);
+
                 bool changed =
                     expected.base_color_factor  != uniform.base_color_factor ||
                     expected.emissive_factor    != uniform.emissive_factor ||
@@ -693,7 +818,8 @@ namespace Coconut {
                     expected.alpha_mode         != uniform.alpha_mode ||
                     expected.is_double_sided    != uniform.is_double_sided ||
                     expected.alpha_cutoff       != uniform.alpha_cutoff ||
-                    expected.has_alpha_texture  != uniform.has_alpha_texture;
+                    expected.has_alpha_texture  != uniform.has_alpha_texture ||
+                    expected.world_uv_tiling    != uniform.world_uv_tiling;
 
                 if (changed) {
                     uniform = expected;
@@ -749,16 +875,23 @@ namespace Coconut {
         m_pending_buffer_destroys.push_back(mesh_buffer._vertex_position_buffer);
         m_pending_buffer_destroys.push_back(mesh_buffer._vertex_normal_tangent_buffer);
         m_pending_buffer_destroys.push_back(mesh_buffer._vertex_uv_buffer);
+        m_pending_buffer_destroys.push_back(mesh_buffer._vertex_skin_buffer);
         m_pending_buffer_destroys.push_back(mesh_buffer._index_buffer);
 
         // 清零当前句柄, 防止重复入队 / 被继续引用
         mesh_buffer._vertex_position_buffer       = VmaBuffer{};
         mesh_buffer._vertex_normal_tangent_buffer = VmaBuffer{};
         mesh_buffer._vertex_uv_buffer             = VmaBuffer{};
+        mesh_buffer._vertex_skin_buffer           = VmaBuffer{};
         mesh_buffer._index_buffer                 = VmaBuffer{};
 
         if (m_cpu_positions.empty() || m_cpu_indices.empty()) {
             return;
+        }
+
+        // 蒙皮流长度必须与顶点数一致 (每个顶点一个 skin 槽, 非蒙皮顶点全 0)
+        if (m_cpu_skins.size() < m_cpu_positions.size()) {
+            m_cpu_skins.resize(m_cpu_positions.size());
         }
 
         m_rhi->createBufferVMA(m_cpu_positions.size() * sizeof(MeshVertexPosition),
@@ -786,6 +919,14 @@ namespace Coconut {
                                mesh_buffer._vertex_uv_buffer.vmaAllocation);
         m_rhi->mapBufferMemory(mesh_buffer._vertex_uv_buffer.vmaAllocation, m_cpu_uvs.data(),
                                m_cpu_uvs.size() * sizeof(MeshVertexUV));
+
+        m_rhi->createBufferVMA(m_cpu_skins.size() * sizeof(MeshVertexSkin),
+                               vk::BufferUsageFlagBits::eVertexBuffer,
+                               VMA_MEMORY_USAGE_CPU_TO_GPU,
+                               mesh_buffer._vertex_skin_buffer._buffer_,
+                               mesh_buffer._vertex_skin_buffer.vmaAllocation);
+        m_rhi->mapBufferMemory(mesh_buffer._vertex_skin_buffer.vmaAllocation, m_cpu_skins.data(),
+                               m_cpu_skins.size() * sizeof(MeshVertexSkin));
 
         m_rhi->createBufferVMA(m_cpu_indices.size() * sizeof(uint32_t),
                                vk::BufferUsageFlagBits::eIndexBuffer,
@@ -1207,6 +1348,11 @@ namespace Coconut {
                 MeshVertexUV uv{};
                 uv.texcoord = glm::vec4(vertex.uv, 0.0f, 0.0f);
                 m_cpu_uvs.push_back(uv);
+
+                MeshVertexSkin skin{};
+                skin.joints  = vertex.joint_indices;
+                skin.weights = vertex.weights;
+                m_cpu_skins.push_back(skin);
             }
 
             // 追加索引 (加顶点偏移)
@@ -1225,6 +1371,7 @@ namespace Coconut {
                 appended.local_transform =
                     is_usable_node_transform(mesh.m_local_transform) ? mesh.m_local_transform
                                                                     : glm::mat4(1.0f);
+                appended.skin_index = mesh.skin_index;
 
                 MaterialData fallback;
                 fallback.metallic_factor  = 0.0f;
@@ -1243,6 +1390,7 @@ namespace Coconut {
                     appended.local_transform =
                         is_usable_node_transform(sub.model_matrix) ? sub.model_matrix
                                                                   : glm::mat4(1.0f);
+                    appended.skin_index = mesh.skin_index;
 
                     int32_t material_index = -1;
 
@@ -1307,6 +1455,9 @@ namespace Coconut {
             MeshVertexUV uv{};
             uv.texcoord = glm::vec4(vertex.uv, 0.0f, 0.0f);
             m_cpu_uvs.push_back(uv);
+
+            // 图元非蒙皮: 权重全 0, 顶点着色器跳过蒙皮变换
+            m_cpu_skins.push_back(MeshVertexSkin{});
         }
 
         for (uint32_t index : mesh.indices) {
@@ -1339,7 +1490,8 @@ namespace Coconut {
 
     void RenderResource::updatePerFrameData(uint32_t frame_index,
                                             const MeshPerframeStorageBufferObject& perframe_object,
-                                            const std::vector<glm::mat4>&         model_matrices) {
+                                            const std::vector<glm::mat4>&         model_matrices,
+                                            const std::vector<std::vector<glm::mat4>>& bone_matrices) {
         auto& storage_buffer = m_global_render_resource._storageBuffer;
 
         if (!storage_buffer._mappedData) {
@@ -1363,6 +1515,16 @@ namespace Coconut {
         for (size_t i = 0; i < draw_count; ++i) {
             MeshPerdrawcallStorageBufferObject per_draw{};
             per_draw.model_matrix = model_matrices[i];
+
+            // 骨骼矩阵: 每个 draw call 最多 k_max_bones_per_draw 个,
+            // 未使用的槽保持单位矩阵 (与默认构造 { } 一致)
+            if (i < bone_matrices.size()) {
+                const std::vector<glm::mat4>& bones = bone_matrices[i];
+                const size_t count = std::min<size_t>(bones.size(), k_max_bones_per_draw);
+                for (size_t b = 0; b < count; ++b) {
+                    per_draw.bone_matrices[b] = bones[b];
+                }
+            }
 
             std::memcpy(base + per_draw_frame_offset + i * k_per_draw_stride, &per_draw,
                         sizeof(MeshPerdrawcallStorageBufferObject));
@@ -1444,6 +1606,8 @@ namespace Coconut {
                              mesh_buffer._vertex_normal_tangent_buffer.vmaAllocation);
         m_rhi->destroyBuffer(mesh_buffer._vertex_uv_buffer._buffer_,
                              mesh_buffer._vertex_uv_buffer.vmaAllocation);
+        m_rhi->destroyBuffer(mesh_buffer._vertex_skin_buffer._buffer_,
+                             mesh_buffer._vertex_skin_buffer.vmaAllocation);
         m_rhi->destroyBuffer(mesh_buffer._index_buffer._buffer_,
                              mesh_buffer._index_buffer.vmaAllocation);
 

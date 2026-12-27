@@ -21,3 +21,4 @@
 #include "texture_ref_component.h"
 #include "reflection_test_component.h"  // 反射 UI 可视化验证组件
 #include "rigid_body_component.h"       // 简单物理系统: 刚体组件
+#include "skeleton_component.h"         // 骨骼 / GPU 蒙皮: 关节层级与局部姿态

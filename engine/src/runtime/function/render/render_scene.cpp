@@ -95,6 +95,13 @@ namespace Coconut {
             m_registry.emplace<RigidBodyComponent>(target, *rigid_body);
         }
 
+        // 骨骼组件: 复制关节数据 (含当前局部姿态), 重新计算蒙皮矩阵缓存
+        if (const auto* skeleton = m_registry.try_get<SkeletonComponent>(source)) {
+            SkeletonComponent copy = *skeleton;
+            updateSkeletonPose(copy);
+            m_registry.emplace<SkeletonComponent>(target, std::move(copy));
+        }
+
         return target;
     }
 
@@ -297,6 +304,7 @@ namespace Coconut {
                 draw_call.world_matrix   = world.world_matrix * sub.local_transform;
                 draw_call.view_depth     = depth;
                 draw_call.sort_order     = get_order(entity);
+                draw_call.skin_index     = sub.skin_index;
 
                 if (sub.material.alpha_mode == 2) {  // 2 = BLEND
                     transparent_draw_calls.push_back(draw_call);

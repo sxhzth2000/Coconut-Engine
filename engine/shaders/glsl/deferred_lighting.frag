@@ -133,9 +133,10 @@ float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
         return 0.0;
     }
 
-    // 沿法线做少量偏移，减少自遮挡(acne)同时避免过度 peter-panning
+    // 沿法线做少量偏移，减少自遮挡(acne)同时避免过度 peter-panning。
+    // 正交阴影图 40m/4096 ≈ 9.8mm 一个纹素，1 个纹素左右的偏移足够压住 acne。
     float n_dot_l = max(dot(N, L), 0.0);
-    vec3 normal_offset = N * (1.0 - n_dot_l) * 0.015;
+    vec3 normal_offset = N * (1.0 - n_dot_l) * 0.01;
     vec4 light_space_pos = frame.light_space_matrix * vec4(world_position + normal_offset, 1.0);
     vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
 
@@ -158,7 +159,8 @@ float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
 
     // 透视投影下, 远处纹素覆盖的世界面积更大, 按 w 缩放偏移;
     // 正交投影下 w = 1, 缩放因子退化为常数, 不影响结果
-    float pcf_scale = max(light_space_pos.w, 1.0) * 0.12;
+    // 5x5 核相邻采样间隔 1 个纹素 (之前 0.12 让整个核只有 ±0.24 纹素, 等于没做 PCF)
+    float pcf_scale = max(light_space_pos.w, 1.0) * 1.0;
 
     // 用屏幕坐标抖动旋转采样核, 打散固定采样的规律性图案
     float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);

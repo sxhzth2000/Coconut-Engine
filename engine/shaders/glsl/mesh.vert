@@ -4,13 +4,15 @@
 // G-Buffer pass vertex shader
 //
 // set = 0, binding = 0 : per frame data (proj/view matrix, camera ...)
-// set = 0, binding = 1 : per draw call data (model matrix array, dynamic offset)
+// set = 0, binding = 1 : per draw call data (model matrix + bone matrices, dynamic offset)
 // -----------------------------------------------------------------------------
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
 layout(location = 2) in vec3 in_tangent;
 layout(location = 3) in vec2 in_texcoord;
+layout(location = 4) in vec4 in_joints;    // 4 个关节下标 (0..63)
+layout(location = 5) in vec4 in_weights;   // 4 个蒙皮权重 (全 0 = 非蒙皮顶点)
 
 layout(location = 0) out vec3 out_world_position;
 layout(location = 1) out vec3 out_normal;
@@ -37,10 +39,12 @@ layout(set = 0, binding = 0, std430) readonly buffer PerFrameBuffer
 };
 
 #define m_mesh_per_drawcall_max_instance_count 64
+#define m_max_bones_per_draw 64
 
 struct VulkanMeshInstance
 {
     mat4 model_matrix;
+    mat4 bone_matrices[m_max_bones_per_draw];
 };
 
 layout(set = 0, binding = 1, std430) readonly buffer PerDrawcallBuffer
@@ -50,17 +54,35 @@ layout(set = 0, binding = 1, std430) readonly buffer PerDrawcallBuffer
 
 void main()
 {
-    const mat4 model_matrix = mesh_instances[gl_InstanceIndex].model_matrix;
+    const VulkanMeshInstance instance = mesh_instances[gl_InstanceIndex];
+    const mat4 model_matrix = instance.model_matrix;
 
-    const vec4 world_position = model_matrix * vec4(in_position, 1.0);
+    // ---- 蒙皮: skin_matrix = sum_i weight_i * bone_matrices[joint_i] ----
+    // 非蒙皮顶点 weights 全 0, skin_matrix 保持单位矩阵。
+    mat4 skin_matrix = mat4(1.0);
+    const float weight_sum = in_weights.x + in_weights.y + in_weights.z + in_weights.w;
+    if (weight_sum > 0.0001)
+    {
+        const int j0 = clamp(int(in_joints.x + 0.5), 0, m_max_bones_per_draw - 1);
+        const int j1 = clamp(int(in_joints.y + 0.5), 0, m_max_bones_per_draw - 1);
+        const int j2 = clamp(int(in_joints.z + 0.5), 0, m_max_bones_per_draw - 1);
+        const int j3 = clamp(int(in_joints.w + 0.5), 0, m_max_bones_per_draw - 1);
+        skin_matrix = in_weights.x * instance.bone_matrices[j0] +
+                      in_weights.y * instance.bone_matrices[j1] +
+                      in_weights.z * instance.bone_matrices[j2] +
+                      in_weights.w * instance.bone_matrices[j3];
+    }
+
+    const vec4 local_position = skin_matrix * vec4(in_position, 1.0);
+    const vec4 world_position = model_matrix * local_position;
 
     out_world_position = world_position.xyz;
 
-    // 这里的节点变换只包含旋转/平移/等比缩放, 可以直接使用 mat3
-    const mat3 normal_matrix = mat3(model_matrix);
+    const mat3 model_linear = mat3(model_matrix);
+    const mat3 skin_linear  = mat3(skin_matrix);
 
-    out_normal  = normalize(normal_matrix * in_normal);
-    out_tangent = normalize(normal_matrix * in_tangent);
+    out_normal   = normalize(model_linear * (skin_linear * in_normal));
+    out_tangent  = normalize(model_linear * (skin_linear * in_tangent));
     out_texcoord = in_texcoord;
 
     gl_Position = frame.proj_view_matrix * world_position;

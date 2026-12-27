@@ -195,6 +195,35 @@ namespace Coconut {
                 };
             }
 
+            // 骨骼组件 (GPU 蒙皮): 保存关节层级 + 绑定姿态 + 当前局部姿态
+            if (const auto* skeleton = registry.try_get<SkeletonComponent>(entity)) {
+                json joints = json::array();
+                for (const SkeletonPoseJoint& joint : skeleton->joints) {
+                    joints.push_back({
+                        {"name", joint.name},
+                        {"parent", joint.parent},
+                        {"bind_translation", vec3ToJson(joint.bind_translation)},
+                        {"bind_rotation_degrees", vec3ToJson(joint.bind_rotation_degrees)},
+                        {"bind_scale", vec3ToJson(joint.bind_scale)},
+                        {"local_translation", vec3ToJson(joint.local_translation)},
+                        {"local_rotation_degrees", vec3ToJson(joint.local_rotation_degrees)},
+                        {"local_scale", vec3ToJson(joint.local_scale)},
+                        {"inverse_bind_matrix", mat4ToJson(joint.inverse_bind_matrix)},
+                    });
+                }
+                components["SkeletonComponent"] = {
+                    {"name", skeleton->name},
+                    {"skin_index", skeleton->skin_index},
+                    {"import_scale", skeleton->import_scale},
+                    {"current_animation", skeleton->current_animation},
+                    {"current_time", skeleton->current_time},
+                    {"playback_speed", skeleton->playback_speed},
+                    {"playing", skeleton->playing},
+                    {"loop", skeleton->loop},
+                    {"joints", joints},
+                };
+            }
+
             if (const auto* visibility = registry.try_get<VisibilityComponent>(entity)) {
                 components["VisibilityComponent"] = {
                     {"visible", visibility->visible},
@@ -207,6 +236,7 @@ namespace Coconut {
                     {"motion_type", static_cast<uint32_t>(rigid_body->motion_type)},
                     {"shape_type", static_cast<uint32_t>(rigid_body->shape_type)},
                     {"half_extents", vec3ToJson(rigid_body->half_extents)},
+                    {"collider_offset", vec3ToJson(rigid_body->collider_offset)},
                     {"radius", rigid_body->radius},
                     {"half_height", rigid_body->half_height},
                     {"mass", rigid_body->mass},
@@ -410,6 +440,46 @@ namespace Coconut {
                 registry.emplace<StaticMeshComponent>(entity, std::move(sm));
             }
 
+            // 骨骼组件 (GPU 蒙皮)
+            if (components.contains("SkeletonComponent")) {
+                const json& s = components["SkeletonComponent"];
+
+                SkeletonComponent skeleton;
+                skeleton.name         = s.value("name", std::string{"Skeleton"});
+                skeleton.skin_index   = s.value("skin_index", 0);
+                skeleton.import_scale = s.value("import_scale", 1.0f);
+                skeleton.current_animation = s.value("current_animation", -1);
+                skeleton.current_time      = s.value("current_time", 0.0f);
+                skeleton.playback_speed    = s.value("playback_speed", 1.0f);
+                skeleton.playing           = s.value("playing", false);
+                skeleton.loop              = s.value("loop", true);
+
+                if (s.contains("joints") && s["joints"].is_array()) {
+                    for (const json& j : s["joints"]) {
+                        SkeletonPoseJoint joint;
+                        joint.name = j.value("name", std::string{});
+                        joint.parent = j.value("parent", -1);
+                        joint.bind_translation = jsonToVec3(
+                            j.value("bind_translation", json::array()));
+                        joint.bind_rotation_degrees = jsonToVec3(
+                            j.value("bind_rotation_degrees", json::array()));
+                        joint.bind_scale = jsonToVec3(
+                            j.value("bind_scale", json::array()), glm::vec3(1.0f));
+                        joint.local_translation = jsonToVec3(
+                            j.value("local_translation", json::array()));
+                        joint.local_rotation_degrees = jsonToVec3(
+                            j.value("local_rotation_degrees", json::array()));
+                        joint.local_scale = jsonToVec3(
+                            j.value("local_scale", json::array()), glm::vec3(1.0f));
+                        joint.inverse_bind_matrix = jsonToMat4(
+                            j.value("inverse_bind_matrix", json::array()));
+                        skeleton.joints.push_back(std::move(joint));
+                    }
+                }
+                updateSkeletonPose(skeleton);
+                registry.emplace<SkeletonComponent>(entity, std::move(skeleton));
+            }
+
             // 可见性
             if (components.contains("VisibilityComponent")) {
                 VisibilityComponent visibility;
@@ -428,6 +498,8 @@ namespace Coconut {
                     r.value("shape_type", static_cast<uint32_t>(RigidBodyShapeType::Box)));
                 rigid_body.half_extents = jsonToVec3(
                     r.value("half_extents", json::array()), glm::vec3(0.5f));
+                rigid_body.collider_offset = jsonToVec3(
+                    r.value("collider_offset", json::array()), glm::vec3(0.0f));
                 rigid_body.radius        = r.value("radius", 0.5f);
                 rigid_body.half_height   = r.value("half_height", 0.5f);
                 rigid_body.mass          = r.value("mass", 1.0f);

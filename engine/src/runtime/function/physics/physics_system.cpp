@@ -39,6 +39,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 #include "runtime/core/base/macro.h"
@@ -181,6 +182,7 @@ namespace Coconut {
                 return true;
             }
             if (!approxEqual(old_cfg.half_extents, new_cfg.half_extents) ||
+                !approxEqual(old_cfg.collider_offset, new_cfg.collider_offset) ||
                 !approxEqual(old_cfg.radius, new_cfg.radius) ||
                 !approxEqual(old_cfg.half_height, new_cfg.half_height) ||
                 !approxEqual(old_cfg.mass, new_cfg.mass) ||
@@ -298,6 +300,23 @@ namespace Coconut {
 
             if (shape.GetPtr() == nullptr) {
                 return JPH::BodyID();
+            }
+
+            // 1b. 碰撞体中心偏移: 原点不在几何中心时 (导入模型 / 顶面贴合平面网格的地面),
+            //     用 RotatedTranslatedShape 把基础形状平移到 collider_offset 处。
+            //     刚体的 API 位置仍是实体原点 (Jolt Body::GetPosition 会自动扣掉形状质心偏移)。
+            const glm::vec3 scaled_offset = cfg.collider_offset * abs_scale;
+            if (glm::length(scaled_offset) > 1.0e-6f) {
+                JPH::RotatedTranslatedShapeSettings offset_settings(
+                    JPH::Vec3(scaled_offset.x, scaled_offset.y, scaled_offset.z),
+                    JPH::Quat::sIdentity(), shape.GetPtr());
+                JPH::ShapeSettings::ShapeResult offset_result = offset_settings.Create();
+                if (offset_result.HasError()) {
+                    LOG_ERROR("PhysicsSystem: offset shape create failed: {}",
+                              std::string(offset_result.GetError().c_str()));
+                    return JPH::BodyID();
+                }
+                shape = offset_result.Get();
             }
 
             // 2. 创建参数

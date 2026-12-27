@@ -173,23 +173,37 @@ namespace Coconut {
         stages[1].module = frag_module;
         stages[1].pName  = "main";
 
-        // Shadow pass only needs position (location 0, binding 0).
-        vk::VertexInputBindingDescription binding_desc{};
-        binding_desc.binding   = 0;
-        binding_desc.stride    = sizeof(MeshVertexPosition);
-        binding_desc.inputRate = vk::VertexInputRate::eVertex;
+        // Shadow pass: position (location 0, binding 0) + skin stream
+        // (location 4/5, binding 1) 以便蒙皮物体投影与主通道一致。
+        vk::VertexInputBindingDescription binding_descs[2]{};
+        binding_descs[0].binding   = 0;
+        binding_descs[0].stride    = sizeof(MeshVertexPosition);
+        binding_descs[0].inputRate = vk::VertexInputRate::eVertex;
+        binding_descs[1].binding   = 1;
+        binding_descs[1].stride    = sizeof(MeshVertexSkin);
+        binding_descs[1].inputRate = vk::VertexInputRate::eVertex;
 
-        vk::VertexInputAttributeDescription attr_desc{};
-        attr_desc.location = 0;
-        attr_desc.binding  = 0;
-        attr_desc.format   = vk::Format::eR32G32B32Sfloat;
-        attr_desc.offset   = 0;
+        vk::VertexInputAttributeDescription attr_descs[3]{};
+        attr_descs[0].location = 0;
+        attr_descs[0].binding  = 0;
+        attr_descs[0].format   = vk::Format::eR32G32B32Sfloat;
+        attr_descs[0].offset   = 0;
+
+        attr_descs[1].location = 4;
+        attr_descs[1].binding  = 1;
+        attr_descs[1].format   = vk::Format::eR32G32B32A32Sfloat;
+        attr_descs[1].offset   = offsetof(MeshVertexSkin, joints);
+
+        attr_descs[2].location = 5;
+        attr_descs[2].binding  = 1;
+        attr_descs[2].format   = vk::Format::eR32G32B32A32Sfloat;
+        attr_descs[2].offset   = offsetof(MeshVertexSkin, weights);
 
         vk::PipelineVertexInputStateCreateInfo vertex_input{};
-        vertex_input.vertexBindingDescriptionCount   = 1;
-        vertex_input.pVertexBindingDescriptions      = &binding_desc;
-        vertex_input.vertexAttributeDescriptionCount = 1;
-        vertex_input.pVertexAttributeDescriptions    = &attr_desc;
+        vertex_input.vertexBindingDescriptionCount   = 2;
+        vertex_input.pVertexBindingDescriptions      = binding_descs;
+        vertex_input.vertexAttributeDescriptionCount = 3;
+        vertex_input.pVertexAttributeDescriptions    = attr_descs;
 
         vk::PipelineInputAssemblyStateCreateInfo input_assembly{};
         input_assembly.topology = vk::PrimitiveTopology::eTriangleList;
@@ -215,8 +229,9 @@ namespace Coconut {
         vk::PipelineRasterizationStateCreateInfo rasterizer{};
         rasterizer.polygonMode     = vk::PolygonMode::eFill;
         rasterizer.lineWidth       = 1.0f;
-        // 剔除正面、用背面写入深度，可明显减少自阴影 acne
-        rasterizer.cullMode        = vk::CullModeFlagBits::eFront;
+        // 剔除背面 (只写朝向光源的正面): 若剔除正面, 落地物体会只把离地最近的
+        // 背面写进阴影图, 接触处深度差最小, 容易被 bias 判成受光 -> 接触阴影漏光/悬浮。
+        rasterizer.cullMode        = vk::CullModeFlagBits::eBack;
         rasterizer.frontFace       = vk::FrontFace::eCounterClockwise;
         rasterizer.depthBiasEnable = vk::True;
 
@@ -336,15 +351,17 @@ namespace Coconut {
         scissor.extent = vk::Extent2D{m_shadow_map_width, m_shadow_map_height};
         m_rhi->cmdSetScissor(cmd, scissor);
 
-        cmd.setDepthBias(2.0f, 0.0f, 2.5f);
+        // 背面剔除后不再需要那么大的深度偏移; 过大的偏移会把阴影从接触面推开
+        cmd.setDepthBias(1.0f, 0.0f, 1.5f);
 
         m_rhi->cmdBindPipeline(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline);
         cmd.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eVertex, 0,
                           sizeof(glm::mat4), &m_light_space_matrix);
 
         auto& mesh_buffer = m_global_render_resource->_meshBuffer;
-        std::vector<vk::Buffer> vertex_buffers = {mesh_buffer._vertex_position_buffer._buffer_};
-        std::vector<vk::DeviceSize> offsets = {0};
+        std::vector<vk::Buffer> vertex_buffers = {mesh_buffer._vertex_position_buffer._buffer_,
+                                                  mesh_buffer._vertex_skin_buffer._buffer_};
+        std::vector<vk::DeviceSize> offsets = {0, 0};
         m_rhi->cmdBindVertexBuffers(cmd, 0, vertex_buffers, offsets);
         m_rhi->cmdBindIndexBuffer(cmd, mesh_buffer._index_buffer._buffer_, vk::IndexType::eUint32);
 

@@ -138,6 +138,9 @@ namespace Coconut {
         // StaticMesh 面板内展开显示所有 submesh (每个含变换 + 可编辑材质/贴图)
         void buildSubMeshList(entt::entity entity);
 
+        // 骨骼组件面板: 关节树 + 局部 TRS 编辑 + 重置绑定姿态
+        void buildSkeletonPanel(entt::entity entity);
+
         // 首次运行 (无 imgui.ini) 时建立默认停靠布局;
         // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。
         void setupDefaultLayout();
@@ -170,7 +173,7 @@ namespace Coconut {
         // 场景文件路径 (保存/加载用, 可在 UI 中编辑)
         char m_scene_path[256]{"assert/scene.cscene"};
         // 外部模型路径 (动态加载)
-        char m_model_path[256]{"assert/alarm_clock_01_2k.gltf/alarm_clock_01_2k.gltf"};
+        char m_model_path[256]{"assert/characters/Monster/Monster.glb"};
 
         // 环境贴图路径 (HDR/EXR, equirectangular)
         char m_env_map_path[256]{"assert/grasslands_sunset_1k.exr"};

@@ -181,6 +181,8 @@ set(CCN_SOURCE_DIR
         runtime/resource/res_type/components/texture_ref_component.h
         runtime/resource/res_type/components/reflection_test_component.h
         runtime/resource/res_type/components/rigid_body_component.h
+        runtime/resource/res_type/components/skeleton_component.h
+        runtime/resource/res_type/components/skeleton_component.cpp
 
         # 内置图元 (primitives/): Cube/Sphere/Plane/Cylinder/Capsule
         runtime/resource/primitives/primitive_mesh.cpp

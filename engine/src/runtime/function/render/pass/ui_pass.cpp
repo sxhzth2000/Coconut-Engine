@@ -8,6 +8,8 @@
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
+#include <vector>
 
 #include <imgui.h>
 // DockBuilder API (首次布局用), 属于 ImGui 内部头
@@ -744,6 +746,17 @@ namespace Coconut {
 
         ImGui::Separator();
 
+        // 没有选中实体时, 默认选中第一个带骨骼的实体, 打开后即可看到骨骼/动画面板
+        if (m_selected_entity == entt::null || !registry.valid(m_selected_entity)) {
+            m_selected_entity = entt::null;
+            auto skeleton_view = registry.view<SkeletonComponent>();
+            for (auto [entity, skeleton] : skeleton_view.each()) {
+                (void)skeleton;
+                m_selected_entity = entity;
+                break;
+            }
+        }
+
         // ---------------- 实体列表 ----------------
         ImGui::Text("Entities: %zu", registry.view<StaticMeshComponent>().size());
         ImGui::SameLine();
@@ -1009,6 +1022,18 @@ namespace Coconut {
 
             ImGui::Separator();
 
+            // ---- 带骨骼的人物模型 (GPU 蒙皮演示) ----
+            ImGui::TextDisabled("Skinned character:");
+            if (ImGui::Selectable("Monster (骨骼怪兽, 17 段动画)")) {
+                loadModel("assert/characters/Monster/Monster.glb");
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("加载 Quaternius Creep 怪兽 (55 关节, 17 段动画, GPU 蒙皮);\n"
+                                  "选中后可在 Inspector 的 SkeletonComponent 中切换动画或修改关节局部 TRS");
+            }
+
+            ImGui::Separator();
+
             // ---- 复制已有网格 ----
             ImGui::TextDisabled("Duplicate an existing mesh:");
 
@@ -1126,6 +1151,7 @@ namespace Coconut {
             // glTF 节点的世界变换: 顶点是节点局部坐标, 少了这一句车轮/指针
             // 会全部堆到模型原点 (每个 submesh 只能共用实体的那一个矩阵)。
             entry.local_transform = sub.local_transform;
+            entry.skin_index       = sub.skin_index;
             entry.material.material_index      = sub.material_index;
             entry.material.base_color_factor   = sub.base_color;
             entry.material.metallic_factor     = 0.0f;
@@ -1157,12 +1183,53 @@ namespace Coconut {
 
         registry.emplace<StaticMeshComponent>(entity, std::move(static_mesh));
 
+        // 蒙皮网格: 从 glTF skin 构建骨骼组件 (关节层级 / 绑定姿态 / 逆绑定矩阵)。
+        // 之后每帧由 RenderPipeline 按 local TRS 重算蒙皮矩阵并在 GPU 顶点着色器完成蒙皮。
+        int32_t skin_index = -1;
+        for (const auto& sub : submeshes) {
+            if (sub.skin_index >= 0) {
+                skin_index = sub.skin_index;
+                break;
+            }
+        }
+        bool        has_skeleton = false;
+        std::string skeleton_info;
+        if (skin_index >= 0) {
+            SkeletonComponent skeleton;
+            if (buildSkeletonFromScene(*scene_data, skin_index, skeleton)) {
+                LOG_INFO("UIPass::loadModel: skeleton '{}' built ({} joints, {} animations) from '{}'",
+                         skeleton.name, skeleton.joints.size(), skeleton.animations.size(), path);
+                skeleton_info = " + skeleton '" + skeleton.name + "' (" +
+                                std::to_string(skeleton.joints.size()) + " joints)";
+                if (!skeleton.animations.empty()) {
+                    skeleton_info += ", " + std::to_string(skeleton.animations.size()) +
+                                     " animations";
+                    const bool has_default =
+                        skeleton.current_animation >= 0 &&
+                        skeleton.current_animation <
+                            static_cast<int32_t>(skeleton.animations.size());
+                    if (has_default) {
+                        skeleton_info += ", playing '" +
+                                         skeleton.animations[static_cast<size_t>(
+                                             skeleton.current_animation)].name + "'";
+                    }
+                }
+                has_skeleton = true;
+                registry.emplace<SkeletonComponent>(entity, std::move(skeleton));
+            } else {
+                LOG_WARN("UIPass::loadModel: skin {} found but failed to build skeleton '{}'",
+                         skin_index, path);
+            }
+        }
+
         const int created = static_cast<int>(submeshes.size());
 
         if (created > 0) {
-            m_selected_entity = entt::null;
+            // 选中新加载的实体, 方便直接在 Inspector 中查看/编辑 (例如骨骼面板)
+            m_selected_entity = entity;
         }
-        m_scene_status = "Loaded model: " + std::to_string(created) + " submeshes from " + path;
+        m_scene_status = "Loaded model: " + std::to_string(created) + " submeshes from " + path +
+                         (has_skeleton ? skeleton_info : std::string{});
         LOG_INFO("UIPass::loadModel: {} submeshes loaded from {}", created, path);
     }
 
@@ -1192,7 +1259,8 @@ namespace Coconut {
 
             case GeometryType::Plane:
                 geometry   = Geometry::makePlane(1.0f);
-                base_color = glm::vec4(0.55f, 0.60f, 0.55f, 1.0f);  // 灰绿
+                // 平面默认铺地板贴图 (见下方 sub.material), 基础色因子用白色避免染色
+                base_color = glm::vec4(1.0f);
                 name       = "Plane";
                 break;
 
@@ -1241,7 +1309,29 @@ namespace Coconut {
         sub.material.base_color_factor = base_color;
         sub.material.metallic_factor   = 0.0f;
         sub.material.roughness_factor  = 0.55f;
+
+        // 平面默认关联内置地板贴图 (漫反射 + 粗糙度), 不再是纯色白模。
+        // UV 由 RenderResource::syncMaterials() 自动切到世界空间平铺, 实体放大/旋转后
+        // 贴图按 2m 一格自动重复, 纹素密度不变。
+        if (type == GeometryType::Plane) {
+            sub.material.base_color_texture         = "assert/textures/interior_tiles_diff_1k.jpg";
+            sub.material.metallic_roughness_texture = "assert/textures/interior_tiles_rough_1k.exr";
+            sub.material.base_color_factor          = base_color;
+            sub.material.metallic_factor            = 0.0f;
+            sub.material.roughness_factor           = 1.0f;
+        }
+
         recipe.submeshes.push_back(std::move(sub));
+
+        // 新材质创建时绑定的是默认白模贴图; appendPrimitive 不会触发
+        // applyTextureSlotsFromComponents(), 这里立刻加载并绑上地板贴图,
+        // 否则要等下一次场景重建才显示。
+        if (type == GeometryType::Plane && material_index >= 0) {
+            const auto& mat = recipe.submeshes[0].material;
+            m_render_resource->setMaterialTexture(material_index, 0, mat.base_color_texture);
+            m_render_resource->setMaterialTexture(material_index, 1,
+                                                  mat.metallic_roughness_texture);
+        }
 
         m_render_scene->registry().emplace<StaticMeshComponent>(entity, std::move(recipe));
 
@@ -1346,11 +1436,13 @@ namespace Coconut {
                 body.mass        = 1.0f;
                 break;
             case GeometryType::Plane:
-                // 平面网格是 2x2 的零厚度面片, 物理上用薄盒代替 (静态)
-                body.shape_type   = RigidBodyShapeType::Box;
-                body.half_extents = glm::vec3(1.0f, 0.05f, 1.0f);
-                body.friction     = 0.6f;
-                body.restitution  = 0.0f;
+                // 平面网格是 2x2 的零厚度面片, 物理上用薄盒代替 (静态)。
+                // 薄盒顶面要贴合平面网格 (位于实体本地 y=0), 所以碰撞体中心下移半高。
+                body.shape_type      = RigidBodyShapeType::Box;
+                body.half_extents    = glm::vec3(1.0f, 0.05f, 1.0f);
+                body.collider_offset = glm::vec3(0.0f, -0.05f, 0.0f);
+                body.friction        = 0.6f;
+                body.restitution     = 0.0f;
                 break;
         }
 
@@ -1408,9 +1500,33 @@ namespace Coconut {
                     body.shape_type   = RigidBodyShapeType::Box;
                     body.half_extents = glm::vec3(static_mesh->primitive_half_extents.x, 0.05f,
                                                   static_mesh->primitive_half_extents.x);
+                    // 薄盒顶面贴合平面网格 (网格本地 y=0): 碰撞体中心下移半高
+                    body.collider_offset = glm::vec3(0.0f, -0.05f, 0.0f);
                     body.friction     = 0.6f;
                     body.restitution  = 0.0f;
                     break;
+            }
+        } else if (static_mesh != nullptr && static_mesh->source == GeometrySource::Model) {
+            // 导入模型 (glTF/glb): 默认的 Box(0.5) 是以实体原点为中心的 1m 立方体,
+            // 而模型原点常在底面/尺寸也小得多 -> 视觉网格悬空在碰撞体内部, 永远落不到地。
+            // 这里用 CPU 镜像顶点 × submesh.local_transform 算实体本地 AABB,
+            // 让 Box 尺寸匹配包围盒, 并用 collider_offset 把碰撞体中心移到包围盒中心。
+            glm::vec3 bounds_min(0.0f), bounds_max(0.0f);
+            const SkeletonComponent* skeleton = registry.try_get<SkeletonComponent>(entity);
+            if (m_render_resource != nullptr &&
+                m_render_resource->computeLocalBounds(*static_mesh, bounds_min, bounds_max,
+                                                       skeleton)) {
+                const glm::vec3 size = bounds_max - bounds_min;
+                body.shape_type      = RigidBodyShapeType::Box;
+                body.half_extents    = glm::max(size * 0.5f, glm::vec3(1.0e-3f));
+                body.collider_offset = (bounds_min + bounds_max) * 0.5f;
+                LOG_INFO("attachRigidBodyComponent: fitted Box half=({:.4f}, {:.4f}, {:.4f}) "
+                         "offset=({:.4f}, {:.4f}, {:.4f})",
+                         body.half_extents.x, body.half_extents.y, body.half_extents.z,
+                         body.collider_offset.x, body.collider_offset.y, body.collider_offset.z);
+            } else {
+                LOG_WARN("attachRigidBodyComponent: cannot compute model bounds, "
+                         "keeping default 1m box");
             }
         }
 
@@ -1439,6 +1555,11 @@ namespace Coconut {
         // StaticMeshComponent 面板内嵌所有 submesh (每个含材质编辑)
         drawReflectiveComponent(registry, entity, "StaticMeshComponent", false);
 
+        // 骨骼组件 (手写面板: 关节树 + 局部 TRS 编辑)
+        if (registry.all_of<SkeletonComponent>(entity)) {
+            buildSkeletonPanel(entity);
+        }
+
         // 刚体组件: 反射驱动编辑 + 挂载/移除按钮
         drawReflectiveComponent(registry, entity, "RigidBodyComponent", true);
         if (registry.all_of<StaticMeshComponent>(entity)) {
@@ -1460,6 +1581,186 @@ namespace Coconut {
 
         ImGui::TextDisabled("entity id: %u", static_cast<uint32_t>(entity));
         ImGui::PopID();
+    }
+
+    void UIPass::buildSkeletonPanel(entt::entity entity) {
+        if (!m_render_scene) {
+            return;
+        }
+
+        auto& registry = m_render_scene->registry();
+        SkeletonComponent* skeleton = registry.try_get<SkeletonComponent>(entity);
+        if (!skeleton) {
+            return;
+        }
+
+        if (!ImGui::CollapsingHeader("SkeletonComponent (GPU Skinning)",
+                                     ImGuiTreeNodeFlags_DefaultOpen)) {
+            return;
+        }
+
+        ImGui::Text("name: %s | skin: %d | joints: %zu | animations: %zu",
+                    skeleton->name.c_str(), skeleton->skin_index, skeleton->joints.size(),
+                    skeleton->animations.size());
+        ImGui::TextDisabled("Edit joint local T/R/S (rotation in degrees); changes apply live.");
+
+        // ---- 动画播放 ----
+        if (!skeleton->animations.empty()) {
+            ImGui::SeparatorText("Animation");
+            const int  clip_count = static_cast<int>(skeleton->animations.size());
+            const bool has_clip =
+                skeleton->current_animation >= 0 && skeleton->current_animation < clip_count;
+            const char* preview =
+                has_clip
+                    ? skeleton->animations[static_cast<size_t>(skeleton->current_animation)]
+                          .name.c_str()
+                    : "(none)";
+            ImGui::SetNextItemWidth(280.0f);
+            if (ImGui::BeginCombo("Clip", preview)) {
+                for (int i = 0; i < clip_count; ++i) {
+                    const SkeletonAnimationClip& clip =
+                        skeleton->animations[static_cast<size_t>(i)];
+                    char label[192];
+                    std::snprintf(label, sizeof(label), "%s  (%.2fs)", clip.name.c_str(),
+                                  clip.duration);
+                    ImGui::PushID(i);
+                    const bool selected = (skeleton->current_animation == i);
+                    if (ImGui::Selectable(label, selected)) {
+                        playSkeletonAnimation(*skeleton, i, skeleton->loop);
+                        m_scene_status = "Playing animation: " + clip.name;
+                    }
+                    if (selected) {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+
+            if (ImGui::Button(skeleton->playing ? "Pause" : "Play")) {
+                if (!has_clip) {
+                    playSkeletonAnimation(*skeleton, 0, skeleton->loop);
+                } else {
+                    skeleton->playing = !skeleton->playing;
+                    if (skeleton->playing) {
+                        applySkeletonAnimationAt(*skeleton, skeleton->current_time);
+                    }
+                }
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Loop", &skeleton->loop);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120.0f);
+            ImGui::DragFloat("Speed", &skeleton->playback_speed, 0.05f, 0.05f, 4.0f, "%.2fx");
+
+            if (has_clip) {
+                const SkeletonAnimationClip& clip =
+                    skeleton->animations[static_cast<size_t>(skeleton->current_animation)];
+                float time = skeleton->current_time;
+                ImGui::SetNextItemWidth(280.0f);
+                if (ImGui::SliderFloat("Time", &time, 0.0f,
+                                       clip.duration > 0.0f ? clip.duration : 1.0f, "%.2fs")) {
+                    skeleton->current_time = time;
+                    applySkeletonAnimationAt(*skeleton, time);
+                }
+                ImGui::TextDisabled("clip %d/%d | %.2f / %.2f s | %s",
+                                    skeleton->current_animation + 1, clip_count,
+                                    skeleton->current_time, clip.duration,
+                                    skeleton->playing ? "playing" : "paused");
+            }
+            ImGui::TextDisabled("Editing a joint's local TRS pauses playback.");
+            ImGui::Separator();
+        }
+
+        if (ImGui::Button("Reset to bind pose")) {
+            resetSkeletonToBindPose(*skeleton);
+            m_scene_status = "Skeleton reset to bind pose";
+        }
+        ImGui::Separator();
+
+        const int joint_count = static_cast<int>(skeleton->joints.size());
+        std::vector<std::vector<int>> children(static_cast<size_t>(joint_count));
+        std::vector<int> roots;
+        for (int i = 0; i < joint_count; ++i) {
+            const int parent = skeleton->joints[static_cast<size_t>(i)].parent;
+            if (parent >= 0 && parent < joint_count && parent != i) {
+                children[static_cast<size_t>(parent)].push_back(i);
+            } else {
+                roots.push_back(i);
+            }
+        }
+
+        std::function<void(int)> draw_joint = [&](int index) {
+            SkeletonPoseJoint& joint = skeleton->joints[static_cast<size_t>(index)];
+            ImGui::PushID(index);
+
+            // 名字的临时副本: 关节名来自组件, 避免后续修改 realloc 导致引用失效
+            const bool default_open = (joint_count <= 24) || joint.parent < 0;
+            ImGuiTreeNodeFlags node_flags = ImGuiTreeNodeFlags_OpenOnArrow;
+            if (default_open) {
+                node_flags |= ImGuiTreeNodeFlags_DefaultOpen;
+            }
+            const bool open = ImGui::TreeNodeEx(joint.name.c_str(), node_flags);
+            if (open) {
+                ImGui::TextDisabled("joint %d  parent %d  bind: T(%.3f, %.3f, %.3f) R(%.1f, %.1f, %.1f)",
+                                    index, joint.parent,
+                                    joint.bind_translation.x, joint.bind_translation.y,
+                                    joint.bind_translation.z,
+                                    joint.bind_rotation_degrees.x, joint.bind_rotation_degrees.y,
+                                    joint.bind_rotation_degrees.z);
+
+                bool changed = false;
+                ImGui::SetNextItemWidth(240.0f);
+                changed |= ImGui::DragFloat3("local translation", &joint.local_translation.x,
+                                             0.005f, -100.0f, 100.0f, "%.3f");
+                ImGui::SetNextItemWidth(240.0f);
+                changed |= ImGui::DragFloat3("local rotation (deg)",
+                                             &joint.local_rotation_degrees.x, 0.5f, -360.0f, 360.0f,
+                                             "%.1f");
+                ImGui::SetNextItemWidth(240.0f);
+                changed |= ImGui::DragFloat3("local scale", &joint.local_scale.x, 0.01f, 0.01f,
+                                             10.0f, "%.3f");
+
+                if (ImGui::SmallButton("Reset joint to bind")) {
+                    joint.local_translation      = joint.bind_translation;
+                    joint.local_rotation_degrees = joint.bind_rotation_degrees;
+                    joint.local_scale            = joint.bind_scale;
+                    changed = true;
+                }
+
+                if (changed) {
+                    // 手动改关节局部姿态时暂停动画, 否则下一帧会被动画采样覆盖
+                    skeleton->playing = false;
+                    // 立即重算, 面板里显示的蒙皮矩阵当帧即可更新
+                    // (渲染管线每帧也会统一重算一次)
+                    updateSkeletonPose(*skeleton);
+                }
+
+                if (ImGui::TreeNode("Matrices")) {
+                    auto print_matrix = [](const glm::mat4& m) {
+                        for (int r = 0; r < 4; ++r) {
+                            ImGui::Text("% .4f % .4f % .4f % .4f",
+                                        m[0][r], m[1][r], m[2][r], m[3][r]);
+                        }
+                    };
+                    ImGui::TextUnformatted("world_matrix:");
+                    print_matrix(joint.world_matrix);
+                    ImGui::TextUnformatted("skin_matrix = world * inverse_bind:");
+                    print_matrix(joint.skin_matrix);
+                    ImGui::TreePop();
+                }
+
+                for (int child : children[static_cast<size_t>(index)]) {
+                    draw_joint(child);
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        };
+
+        for (int root : roots) {
+            draw_joint(root);
+        }
     }
 
     void UIPass::buildSubMeshList(entt::entity entity) {

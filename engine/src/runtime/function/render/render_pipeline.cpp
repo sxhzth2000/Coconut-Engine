@@ -286,8 +286,10 @@ namespace Coconut {
             }
 
             const float ortho_size = 20.0f;
-            const float near_plane = 0.1f;
-            const float far_plane  = 100.0f;
+            // 收窄深度范围: 正交投影下 bias 是归一化深度, 深度跨度越大同样的 bias
+            // 换算到世界空间越大 (0.1~100 时 0.003 约等于 0.3m 偏移 -> 接触阴影漏光)。
+            const float near_plane = 5.0f;
+            const float far_plane  = 55.0f;
             const glm::vec3 light_pos = eye - light_dir * 30.0f;
             glm::vec3 up = (std::abs(light_dir.y) > 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f)
                                                             : glm::vec3(0.0f, 1.0f, 0.0f);
@@ -298,7 +300,8 @@ namespace Coconut {
 
             perframe_object.light_space_matrix = light_proj * light_view;
             const bool shadow_enabled = (dir_light && dir_light->enabled && dir_light->intensity > 0.0f);
-            perframe_object.shadow_params = glm::vec4(0.003f, shadow_enabled ? 1.0f : 0.0f, 0.0f, 0.0f);
+            // bias: 归一化深度单位, 0.0005 * 50m ≈ 2.5cm (沿光方向), 足够压住 acne 又不会让接触阴影脱开
+            perframe_object.shadow_params = glm::vec4(0.0005f, shadow_enabled ? 1.0f : 0.0f, 0.0f, 0.0f);
 
             if (m_direct_light_shadow_pass) {
                 m_direct_light_shadow_pass->setLightSpaceMatrix(perframe_object.light_space_matrix);
@@ -314,6 +317,31 @@ namespace Coconut {
         auto& global_resource = resource->m_global_render_resource;
 
         global_resource._render_scene.updateWorldTransforms();
+
+        // 每帧更新骨骼姿态:
+        //   - 正在播放动画: 推进时间 -> 采样关节局部 TRS -> 重算蒙皮矩阵
+        //   - 未播放: 直接按当前局部姿态 (Inspector 编辑 / 暂停帧) 重算
+        {
+            const float raw_dt =
+                time_system ? time_system->rawDeltaTime() : (1.0f / 60.0f);
+            const float skeleton_dt = glm::clamp(raw_dt, 0.0f, 0.1f);
+
+            auto& registry = global_resource._render_scene.registry();
+            auto  skel_view = registry.view<SkeletonComponent>();
+            for (auto [skel_entity, skeleton] : skel_view.each()) {
+                (void)skel_entity;
+                const bool has_clip =
+                    skeleton.current_animation >= 0 &&
+                    skeleton.current_animation <
+                        static_cast<int32_t>(skeleton.animations.size());
+                if (has_clip && skeleton.playing) {
+                    updateSkeletonAnimation(skeleton, skeleton_dt);
+                } else {
+                    updateSkeletonPose(skeleton);
+                }
+            }
+        }
+
         global_resource._render_scene.collectDrawCalls(eye, global_resource._opaque_draw_calls,
                                                        global_resource._transparent_draw_calls);
 
@@ -327,14 +355,34 @@ namespace Coconut {
         // 合并成一次写入: storage buffer 的 slot i 对应第 i 个 draw call,
         // 顺序必须与 MainCameraPass 的绘制顺序完全一致。
         std::vector<glm::mat4> draw_matrices;
+        std::vector<std::vector<glm::mat4>> draw_bones;
         draw_matrices.reserve(global_resource._opaque_draw_calls.size() +
                               global_resource._transparent_draw_calls.size());
+        draw_bones.reserve(global_resource._opaque_draw_calls.size() +
+                           global_resource._transparent_draw_calls.size());
+
+        auto& draw_registry = global_resource._render_scene.registry();
+        auto append_draw = [&](const RenderDrawCall& draw_call) {
+            draw_matrices.push_back(draw_call.world_matrix);
+
+            std::vector<glm::mat4> bones;
+            if (draw_call.skin_index >= 0 && draw_call.entity != entt::null) {
+                if (const auto* skeleton =
+                        draw_registry.try_get<SkeletonComponent>(draw_call.entity)) {
+                    bones.reserve(skeleton->joints.size());
+                    for (const SkeletonPoseJoint& joint : skeleton->joints) {
+                        bones.push_back(joint.skin_matrix);
+                    }
+                }
+            }
+            draw_bones.push_back(std::move(bones));
+        };
 
         for (const RenderDrawCall& draw_call : global_resource._opaque_draw_calls) {
-            draw_matrices.push_back(draw_call.world_matrix);
+            append_draw(draw_call);
         }
         for (const RenderDrawCall& draw_call : global_resource._transparent_draw_calls) {
-            draw_matrices.push_back(draw_call.world_matrix);
+            append_draw(draw_call);
         }
 
         global_resource._draw_call_count = static_cast<uint32_t>(draw_matrices.size());
@@ -357,7 +405,7 @@ namespace Coconut {
         }
 
         resource->updatePerFrameData(m_rhi->getCurrentFrameIndex(), perframe_object,
-                                     draw_matrices);
+                                     draw_matrices, draw_bones);
 
         // ---------------------------------------------------------------
         // UI 统计数据
