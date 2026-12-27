@@ -102,8 +102,13 @@ namespace Coconut {
         // 实体统计 (带几何的实体数)
         size_t entityCount() const { return m_registry.view<StaticMeshComponent>().size(); }
 
+        // 场景代际: clear() 时递增。物理系统据此在场景整体重建/加载后
+        // 丢弃旧的实体->刚体映射 (EnTT clear 后实体 ID 可能被复用)。
+        uint64_t generation() const { return m_generation; }
+
     private:
         entt::registry m_registry;
+        uint64_t       m_generation{0};
 
         // 场景级实体
         entt::entity m_camera_entity{entt::null};

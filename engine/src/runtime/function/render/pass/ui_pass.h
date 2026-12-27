@@ -21,6 +21,7 @@ namespace Coconut {
 
     class RenderScene;
     class RenderResource;
+    struct RigidBodyComponent;
 
     // 每帧从 RenderPipeline 传入的统计数据
     struct UIRenderStats
@@ -115,8 +116,18 @@ namespace Coconut {
         // 添加实体菜单 (从已有网格/材质中挑选)
         void buildAddEntityMenu();
 
+        // 物理控制面板 (重力 / 播放暂停 / 单步 / 演示物体)
+        void buildPhysicsSection();
+
+        // 添加物理演示图元实体 (带 RigidBodyComponent)
+        void addPhysicsEntity(GeometryType type, bool dynamic, const glm::vec3& position);
+
+        // 按实体现有 StaticMesh 配方推断并挂上 RigidBodyComponent
+        void attachRigidBodyComponent(entt::entity entity);
+
         // 添加一个内置图元实体 (立方体/球/...)
-        void addPrimitiveEntity(GeometryType type);
+        // rigid_body 非空时同时挂上刚体组件
+        void addPrimitiveEntity(GeometryType type, const RigidBodyComponent* rigid_body = nullptr);
 
         // 动态加载外部模型 (glTF/glb) 并创建实体
         void loadModel(const std::string& path);

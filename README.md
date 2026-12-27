@@ -16,6 +16,8 @@
 - **资源系统**：glTF/glb 导入、运行时缓存、内置图元（Cube/Sphere/Plane/Cylinder/Capsule）
 - **反射系统**：基于 libclang 的代码生成，组件字段自动映射到 ImGui 控件与 JSON 序列化
 - **动态模型加载**：运行时追加外部 glTF 模型，自动上传贴图、创建材质
+- **简单物理系统**：基于 Jolt 的刚体物理，`RigidBodyComponent` 支持 Static / Dynamic / Kinematic
+  与 Box / Sphere / Capsule / Cylinder 碰撞体，固定 60Hz 步进并回写 `TransformComponent`
 
 ## 实现方案
 
@@ -61,6 +63,21 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 其余第三方（imgui-docking、ImGuizmo、entt、nlohmann/json、VulkanMemoryAllocator）
 已 vendored 在 `engine/3rdparty/`，无需额外安装。
 构建时 vcpkg 的 applocal 会自动把 OpenEXR 的 DLL 复制到可执行文件旁。
+
+### 简单物理系统 (Jolt)
+
+- **后端**：`engine/3rdparty/Jolt` 以静态库接入（仅纯 CPU 物理，关闭 Compute / ObjectStream / 调试渲染），
+  封装在 `runtime/function/physics/physics_system.*`，由 `RenderSystem` 拥有并在每帧渲染前更新
+- **组件**：`RigidBodyComponent`（`rigid_body_component.h`）保存运动类型、碰撞体形状与尺寸、质量、
+  摩擦/弹性、阻尼、重力倍率、初始速度；组件与其他组件一样参与反射 UI、场景存取和实体复制
+- **ECS 同步**：实体的新增/删除/组件变化会在下一帧自动创建/更新/销毁 Jolt 刚体；
+  动态刚体的模拟结果写回 `TransformComponent.position/rotation`，静态与运动学刚体由 Transform 驱动
+  （在 Inspector 直接改动态刚体的 Transform 会被当作"传送"应用到物理刚体并清零速度）
+- **步进**：60Hz 固定步长累加器，单帧最多 4 个子步；可在 UI 暂停、单步推进
+- **编辑器**：主窗口 `Physics (Jolt)` 面板可调重力、暂停/单步，并一键添加演示用的落体方块/球与静态地面；
+  Scene Inspector 中选中带 `StaticMeshComponent` 的实体后点击 `Add RigidBody` 即可挂上刚体
+  （会根据图元配方自动推断碰撞体形状与尺寸）
+- **场景持久化**：`.cscene` 的 `components.RigidBodyComponent` 保存/恢复全部刚体参数
 
 ### ECS
 

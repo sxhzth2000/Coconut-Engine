@@ -201,6 +201,25 @@ namespace Coconut {
                 };
             }
 
+            // 刚体组件 (简单物理系统)
+            if (const auto* rigid_body = registry.try_get<RigidBodyComponent>(entity)) {
+                components["RigidBodyComponent"] = {
+                    {"motion_type", static_cast<uint32_t>(rigid_body->motion_type)},
+                    {"shape_type", static_cast<uint32_t>(rigid_body->shape_type)},
+                    {"half_extents", vec3ToJson(rigid_body->half_extents)},
+                    {"radius", rigid_body->radius},
+                    {"half_height", rigid_body->half_height},
+                    {"mass", rigid_body->mass},
+                    {"friction", rigid_body->friction},
+                    {"restitution", rigid_body->restitution},
+                    {"linear_damping", rigid_body->linear_damping},
+                    {"angular_damping", rigid_body->angular_damping},
+                    {"gravity_factor", rigid_body->gravity_factor},
+                    {"linear_velocity", vec3ToJson(rigid_body->linear_velocity)},
+                    {"angular_velocity", vec3ToJson(rigid_body->angular_velocity)},
+                };
+            }
+
             // 标记组件
             if (registry.all_of<TransparentTag>(entity)) {
                 components["TransparentTag"] = true;
@@ -397,6 +416,31 @@ namespace Coconut {
                 visibility.visible =
                     components["VisibilityComponent"].value("visible", true);
                 registry.emplace<VisibilityComponent>(entity, visibility);
+            }
+
+            // 刚体组件 (简单物理系统)
+            if (components.contains("RigidBodyComponent")) {
+                const json& r = components["RigidBodyComponent"];
+                RigidBodyComponent rigid_body;
+                rigid_body.motion_type = static_cast<RigidBodyMotionType>(
+                    r.value("motion_type", static_cast<uint32_t>(RigidBodyMotionType::Dynamic)));
+                rigid_body.shape_type = static_cast<RigidBodyShapeType>(
+                    r.value("shape_type", static_cast<uint32_t>(RigidBodyShapeType::Box)));
+                rigid_body.half_extents = jsonToVec3(
+                    r.value("half_extents", json::array()), glm::vec3(0.5f));
+                rigid_body.radius        = r.value("radius", 0.5f);
+                rigid_body.half_height   = r.value("half_height", 0.5f);
+                rigid_body.mass          = r.value("mass", 1.0f);
+                rigid_body.friction      = r.value("friction", 0.4f);
+                rigid_body.restitution   = r.value("restitution", 0.1f);
+                rigid_body.linear_damping  = r.value("linear_damping", 0.05f);
+                rigid_body.angular_damping = r.value("angular_damping", 0.05f);
+                rigid_body.gravity_factor  = r.value("gravity_factor", 1.0f);
+                rigid_body.linear_velocity = jsonToVec3(
+                    r.value("linear_velocity", json::array()), glm::vec3(0.0f));
+                rigid_body.angular_velocity = jsonToVec3(
+                    r.value("angular_velocity", json::array()), glm::vec3(0.0f));
+                registry.emplace<RigidBodyComponent>(entity, rigid_body);
             }
 
             // 标记组件

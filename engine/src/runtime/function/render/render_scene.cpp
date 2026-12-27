@@ -91,6 +91,10 @@ namespace Coconut {
             m_registry.emplace<TransparentTag>(target);
         }
 
+        if (const auto* rigid_body = m_registry.try_get<RigidBodyComponent>(source)) {
+            m_registry.emplace<RigidBodyComponent>(target, *rigid_body);
+        }
+
         return target;
     }
 
@@ -132,6 +136,7 @@ namespace Coconut {
 
     void RenderScene::clear() {
         m_registry.clear();
+        ++m_generation;
         m_camera_entity              = entt::null;
         m_directional_light_entity   = entt::null;
         m_point_light_entity         = entt::null;

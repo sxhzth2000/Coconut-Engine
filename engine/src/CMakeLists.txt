@@ -23,6 +23,14 @@ target_include_directories(entt INTERFACE ${CMAKE_SOURCE_DIR}/engine/3rdparty)
 
 
 # -----------------------------------------------------------------------------
+# Jolt Physics (vendored at engine/3rdparty/Jolt): 简单物理系统后端
+#
+# 静态库, 仅启用纯 CPU 物理核心 (不使用 Compute shader / 渲染后端)。
+# 对外暴露 Jolt::Jolt, 头文件通过 <Jolt/...> 引用。
+# -----------------------------------------------------------------------------
+add_subdirectory(${CMAKE_SOURCE_DIR}/engine/3rdparty/Jolt ${CMAKE_BINARY_DIR}/Jolt)
+
+# -----------------------------------------------------------------------------
 # nlohmann/json (vendored header-only at engine/3rdparty/json)
 #
 # 用于场景/配置的文本序列化 (组件存盘、资源清单)。
@@ -141,6 +149,10 @@ set(CCN_SOURCE_DIR
         runtime/function/camera/camera_controller.cpp
         runtime/function/camera/camera_controller.h
 
+        # 简单物理系统 (function/physics/): Jolt 封装 + ECS 刚体同步
+        runtime/function/physics/physics_system.cpp
+        runtime/function/physics/physics_system.h
+
         # 注意: 组件定义在 resource/res_type/components/，
         #       RenderScene 在 function/render/render_scene.*
         #       (旧的 function/ecs/ 目录已废弃)
@@ -168,6 +180,7 @@ set(CCN_SOURCE_DIR
         runtime/resource/res_type/components/static_mesh_component.h
         runtime/resource/res_type/components/texture_ref_component.h
         runtime/resource/res_type/components/reflection_test_component.h
+        runtime/resource/res_type/components/rigid_body_component.h
 
         # 内置图元 (primitives/): Cube/Sphere/Plane/Cylinder/Capsule
         runtime/resource/primitives/primitive_mesh.cpp
@@ -202,6 +215,7 @@ target_link_libraries(CCN PUBLIC
         entt
         nlohmann_json
         OpenEXR::OpenEXR
+        Jolt::Jolt
 )
 target_compile_definitions(CCN
         PRIVATE

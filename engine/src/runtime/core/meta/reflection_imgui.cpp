@@ -133,6 +133,26 @@ namespace Coconut {
             return false;
         }
 
+        // 刚体运动类型 (RigidBodyComponent)
+        if (type.find("RigidBodyMotionType") != std::string::npos) {
+            int v = static_cast<int>(*static_cast<uint32_t*>(value));
+            if (ImGui::Combo(label.c_str(), &v, "Static\0Dynamic\0Kinematic\0")) {
+                *static_cast<uint32_t*>(value) = static_cast<uint32_t>(v);
+                return true;
+            }
+            return false;
+        }
+
+        // 刚体碰撞体形状 (RigidBodyComponent)
+        if (type.find("RigidBodyShapeType") != std::string::npos) {
+            int v = static_cast<int>(*static_cast<uint32_t*>(value));
+            if (ImGui::Combo(label.c_str(), &v, "Box\0Sphere\0Capsule\0Cylinder\0")) {
+                *static_cast<uint32_t*>(value) = static_cast<uint32_t>(v);
+                return true;
+            }
+            return false;
+        }
+
         // ---- 数组 / 容器 ----
         if (field.isArrayType()) {
             ImGui::TextDisabled("%s: [array]", label.c_str());

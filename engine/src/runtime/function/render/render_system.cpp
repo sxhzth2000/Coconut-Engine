@@ -13,6 +13,7 @@
 #include "render_resource.h"
 #include "runtime/function/global/global_context.h"
 #include "runtime/function/camera/camera_controller.h"
+#include "runtime/function/physics/physics_system.h"
 #include "runtime/function/render/window_system.h"
 #include "runtime/core/input/input_system.h"
 #include "runtime/editor/scene_serializer.h"
@@ -99,6 +100,19 @@ namespace Coconut {
             LOG_ERROR("failed to cast RenderResourceBase to RenderResource");
         }
 
+        // ---------------------------------------------------------------
+        // 2b. 物理系统: 绑定当前场景 (RenderScene 由 RenderResource 持有,
+        //     生命周期长于 PhysicsSystem)。实体对应的刚体在首次 update 时创建。
+        // ---------------------------------------------------------------
+        if (auto physics_resource = std::dynamic_pointer_cast<RenderResource>(m_render_resource)) {
+            m_physics_system = std::make_shared<PhysicsSystem>();
+            if (!m_physics_system->initialize(
+                    &physics_resource->m_global_render_resource._render_scene)) {
+                LOG_ERROR("Failed to initialize physics system");
+                m_physics_system.reset();
+            }
+        }
+
         // 3. 初始化渲染管线 (render pass / pipeline / descriptor set)
         RenderPipelineInitInfo pipeline_init_info;
         pipeline_init_info.render_resource = m_render_resource;
@@ -124,6 +138,12 @@ namespace Coconut {
         if (m_render_pipeline) {
             m_render_pipeline->destroy();
             m_render_pipeline.reset();
+        }
+
+        // 1b. 物理系统: 它只引用 RenderScene, 必须在场景资源销毁前关闭
+        if (m_physics_system) {
+            m_physics_system->shutdown();
+            m_physics_system.reset();
         }
 
         // 2. 场景资源: 顶点/索引/贴图/材质 UBO/storage buffer
@@ -208,6 +228,18 @@ namespace Coconut {
         // ---------------------------------------------------------------
         if (auto asset_manager = g_runtime_global_context.m_resource_manager) {
             asset_manager->pollAsyncLoads();
+        }
+
+        // ---------------------------------------------------------------
+        // 0d. 物理: 推进模拟并把动态刚体写回 Transform
+        //     必须在 deferredRender 之前: 渲染采集绘制列表时需要最新变换。
+        // ---------------------------------------------------------------
+        if (m_physics_system) {
+            const float physics_delta =
+                g_runtime_global_context.m_time_system
+                    ? g_runtime_global_context.m_time_system->rawDeltaTime()
+                    : 0.0f;
+            m_physics_system->update(physics_delta);
         }
 
         // ---------------------------------------------------------------

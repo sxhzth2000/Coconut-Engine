@@ -14,6 +14,7 @@ namespace Coconut {
     class RHI;
     class VulkanRHI;
     class WindowSystem;
+    class PhysicsSystem;
     struct RenderSystemInitInfo {
         std::shared_ptr<WindowSystem> window_system;
 
@@ -29,6 +30,9 @@ namespace Coconut {
         // 必须在 WindowSystem 销毁之前调用 (surface 依赖 GLFW 窗口)。
         // 可重复调用。
         void destroy();
+
+        // 物理系统 (由 RenderSystem 拥有, 绑定当前场景的 RenderScene)
+        std::shared_ptr<PhysicsSystem> physicsSystem() const { return m_physics_system; }
 
     private:
         // 重建 swapchain 及各 pass 中与 image 绑定的资源。
@@ -47,6 +51,8 @@ namespace Coconut {
         std::shared_ptr<WindowSystem>       m_window_system;
         // 相机控制器: 输入 -> 修改相机 Transform (位于 function/camera/)
         std::shared_ptr<CameraController>   m_camera_controller;
+        // 物理系统: Jolt 封装 + ECS 刚体同步 (位于 function/physics/)
+        std::shared_ptr<PhysicsSystem>      m_physics_system;
 
         // 窗口在首帧 present 之后才显示, 避免 Windows 默认白色背景闪烁
         bool m_first_frame_presented{false};

@@ -18,6 +18,7 @@
 #include "runtime/core/base/macro.h"
 #include "runtime/core/base/file_dialog.h"
 #include "runtime/core/meta/reflection_imgui.h"
+#include "runtime/function/physics/physics_system.h"
 #include "runtime/function/render/render_scene.h"
 #include "runtime/function/global/global_context.h"
 #include "runtime/function/render/interface/vulkan/vulkan_rhi.h"
@@ -576,6 +577,11 @@ namespace Coconut {
             if (ImGui::Button("Reset glass opacity")) {
                 settings.glass_opacity = 0.11f;
             }
+        }
+
+        // ---- Physics ----
+        if (ImGui::CollapsingHeader("Physics (Jolt)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            buildPhysicsSection();
         }
 
         // ---- Time ----
@@ -1160,7 +1166,7 @@ namespace Coconut {
         LOG_INFO("UIPass::loadModel: {} submeshes loaded from {}", created, path);
     }
 
-    void UIPass::addPrimitiveEntity(GeometryType type) {
+    void UIPass::addPrimitiveEntity(GeometryType type, const RigidBodyComponent* rigid_body) {
         if (!m_render_scene || !m_render_resource) {
             m_scene_status = "Cannot add primitive: resource not bound";
             return;
@@ -1247,8 +1253,169 @@ namespace Coconut {
                                       : glm::vec3(0.0f, 0.5f, 0.0f);
         }
 
+        // 可选: 同时挂上刚体组件 (由 PhysicsSystem 在下一次 update 创建 Jolt 刚体)
+        if (rigid_body != nullptr) {
+            m_render_scene->registry().emplace<RigidBodyComponent>(entity, *rigid_body);
+        }
+
         m_selected_entity = entity;
         m_scene_status    = "Added " + name;
+    }
+
+    // -------------------------------------------------------------------------
+    // 物理控制面板 (嵌入主窗口)
+    // -------------------------------------------------------------------------
+    void UIPass::buildPhysicsSection() {
+        auto render_system = g_runtime_global_context.m_render_system;
+        std::shared_ptr<PhysicsSystem> physics =
+            render_system ? render_system->physicsSystem() : nullptr;
+
+        if (!physics || !physics->isInitialized()) {
+            ImGui::TextDisabled("Physics system unavailable");
+            return;
+        }
+
+        bool enabled = physics->isEnabled();
+        if (ImGui::Checkbox("Simulation enabled", &enabled)) {
+            physics->setEnabled(enabled);
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(enabled);
+        if (ImGui::Button("Step once")) {
+            physics->requestSingleStep();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("暂停状态下推进一个固定步长 (1/60 s)");
+        }
+
+        glm::vec3 gravity = physics->gravity();
+        if (ImGui::DragFloat3("Gravity", &gravity.x, 0.05f, -50.0f, 50.0f, "%.2f")) {
+            physics->setGravity(gravity);
+        }
+
+        ImGui::Text("Rigid bodies: %u", physics->bodyCount());
+
+        if (ImGui::Button("Add falling cube")) {
+            addPhysicsEntity(GeometryType::Box, true, glm::vec3(-0.45f, 1.1f, -0.45f));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Add falling sphere")) {
+            addPhysicsEntity(GeometryType::Sphere, true, glm::vec3(0.45f, 1.3f, -0.45f));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Add ground")) {
+            addPhysicsEntity(GeometryType::Plane, false, glm::vec3(0.0f, -0.5f, 0.0f));
+        }
+        ImGui::TextDisabled("  Inspector: select a mesh entity -> Add RigidBody");
+    }
+
+    // -------------------------------------------------------------------------
+    // 添加一个带刚体的演示图元
+    // -------------------------------------------------------------------------
+    void UIPass::addPhysicsEntity(GeometryType type, bool dynamic, const glm::vec3& position) {
+        if (!m_render_scene) {
+            return;
+        }
+
+        RigidBodyComponent body;
+        body.motion_type = dynamic ? RigidBodyMotionType::Dynamic
+                                   : RigidBodyMotionType::Static;
+
+        switch (type) {
+            case GeometryType::Box:
+                body.shape_type   = RigidBodyShapeType::Box;
+                body.half_extents = glm::vec3(0.5f);
+                body.mass         = 1.0f;
+                break;
+            case GeometryType::Sphere:
+                body.shape_type = RigidBodyShapeType::Sphere;
+                body.radius     = 0.5f;
+                body.mass       = 1.0f;
+                break;
+            case GeometryType::Capsule:
+                body.shape_type  = RigidBodyShapeType::Capsule;
+                body.radius      = 0.3f;
+                body.half_height = 0.7f;
+                body.mass        = 1.0f;
+                break;
+            case GeometryType::Cylinder:
+                body.shape_type  = RigidBodyShapeType::Cylinder;
+                body.radius      = 0.4f;
+                body.half_height = 0.5f;
+                body.mass        = 1.0f;
+                break;
+            case GeometryType::Plane:
+                // 平面网格是 2x2 的零厚度面片, 物理上用薄盒代替 (静态)
+                body.shape_type   = RigidBodyShapeType::Box;
+                body.half_extents = glm::vec3(1.0f, 0.05f, 1.0f);
+                body.friction     = 0.6f;
+                body.restitution  = 0.0f;
+                break;
+        }
+
+        addPrimitiveEntity(type, &body);
+
+        // 覆盖默认生成位置 (用于错开多个演示物体)
+        if (m_selected_entity != entt::null) {
+            if (auto* transform =
+                    m_render_scene->registry().try_get<TransformComponent>(m_selected_entity)) {
+                transform->use_source_matrix = false;
+                transform->position          = position;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 根据 StaticMesh 配方推断并挂上 RigidBodyComponent
+    // -------------------------------------------------------------------------
+    void UIPass::attachRigidBodyComponent(entt::entity entity) {
+        if (!m_render_scene) {
+            return;
+        }
+
+        auto& registry = m_render_scene->registry();
+        if (registry.all_of<RigidBodyComponent>(entity)) {
+            return;
+        }
+
+        RigidBodyComponent body;  // 默认: Dynamic + Box 0.5
+
+        const auto* static_mesh = registry.try_get<StaticMeshComponent>(entity);
+        if (static_mesh != nullptr && static_mesh->source == GeometrySource::Primitive) {
+            const auto type = static_cast<GeometryType>(static_mesh->primitive_type);
+            switch (type) {
+                case GeometryType::Box:
+                    body.shape_type   = RigidBodyShapeType::Box;
+                    body.half_extents = static_mesh->primitive_half_extents;
+                    break;
+                case GeometryType::Sphere:
+                    body.shape_type = RigidBodyShapeType::Sphere;
+                    body.radius     = static_mesh->primitive_radius;
+                    break;
+                case GeometryType::Capsule:
+                    body.shape_type  = RigidBodyShapeType::Capsule;
+                    body.radius      = static_mesh->primitive_radius;
+                    body.half_height = static_mesh->primitive_half_height;
+                    break;
+                case GeometryType::Cylinder:
+                    body.shape_type  = RigidBodyShapeType::Cylinder;
+                    body.radius      = static_mesh->primitive_radius;
+                    body.half_height = static_mesh->primitive_half_height;
+                    break;
+                case GeometryType::Plane:
+                    body.motion_type  = RigidBodyMotionType::Static;
+                    body.shape_type   = RigidBodyShapeType::Box;
+                    body.half_extents = glm::vec3(static_mesh->primitive_half_extents.x, 0.05f,
+                                                  static_mesh->primitive_half_extents.x);
+                    body.friction     = 0.6f;
+                    body.restitution  = 0.0f;
+                    break;
+            }
+        }
+
+        registry.emplace<RigidBodyComponent>(entity, body);
+        m_scene_status = "Added RigidBodyComponent";
     }
 
     void UIPass::buildEntityComponents(entt::entity entity) {
@@ -1271,6 +1438,22 @@ namespace Coconut {
         drawReflectiveComponent(registry, entity, "AmbientLightComponent", false);
         // StaticMeshComponent 面板内嵌所有 submesh (每个含材质编辑)
         drawReflectiveComponent(registry, entity, "StaticMeshComponent", false);
+
+        // 刚体组件: 反射驱动编辑 + 挂载/移除按钮
+        drawReflectiveComponent(registry, entity, "RigidBodyComponent", true);
+        if (registry.all_of<StaticMeshComponent>(entity)) {
+            if (registry.all_of<RigidBodyComponent>(entity)) {
+                if (ImGui::Button("Remove RigidBody")) {
+                    registry.remove<RigidBodyComponent>(entity);
+                    m_scene_status = "Removed RigidBodyComponent";
+                }
+            } else {
+                if (ImGui::Button("Add RigidBody")) {
+                    attachRigidBodyComponent(entity);
+                }
+            }
+        }
+
         drawReflectiveComponent(registry, entity, "VisibilityComponent", true);
         // 反射 UI 可视化验证: 此组件的字段完全由反射驱动显示, 无手写控件
         drawReflectiveComponent(registry, entity, "ReflectionTestComponent", true);
@@ -1438,6 +1621,10 @@ namespace Coconut {
             }
         } else if (std::strcmp(component_type, "ReflectionTestComponent") == 0) {
             if (auto* p = registry.try_get<ReflectionTestComponent>(entity)) {
+                ReflectionImGui::drawFields(component_type, p, component_type, default_open);
+            }
+        } else if (std::strcmp(component_type, "RigidBodyComponent") == 0) {
+            if (auto* p = registry.try_get<RigidBodyComponent>(entity)) {
                 ReflectionImGui::drawFields(component_type, p, component_type, default_open);
             }
         }
