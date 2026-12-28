@@ -19,6 +19,8 @@ namespace Coconut
         static std::vector<unsigned char> readSPVFile(const std::string& filename);
         static vk::Sampler getOrCreateNearestSampler(vk::PhysicalDevice physical_device, vk::Device device);
         static vk::Sampler getOrCreateLinearSampler(vk::PhysicalDevice physical_device, vk::Device device);
+        // 深度比较采样器 (compareEnable=true, compareOp=LessOrEqual), 供阴影贴图硬件 PCF 使用
+        static vk::Sampler getOrCreateShadowSampler(vk::PhysicalDevice physical_device, vk::Device device);
 
         // 销毁并清空 sampler 静态缓存。
         // 必须在 vkDestroyDevice 之前调用, 否则 sampler 会在 device 销毁时
@@ -31,6 +33,7 @@ namespace Coconut
 
         static inline vk::Sampler m_nearest_sampler = nullptr;
         static inline vk::Sampler m_linear_sampler = nullptr;
+        static inline vk::Sampler m_shadow_sampler = nullptr;
 
     };
 

@@ -111,6 +111,16 @@ namespace Coconut {
                 std::vector<uint32_t> primitive_indices = readIndices(model, primitive.indices);
 
                 const size_t vertex_count = position_accessor.count;
+
+                // 非索引 primitive (glTF 允许省略 indices, 按顶点顺序绘制, 如 Fox/Fox.glb):
+                // 生成 0..N-1 的连续索引, 后续统一走索引缓冲路径。
+                if (primitive_indices.empty() && primitive.indices < 0) {
+                    primitive_indices.resize(vertex_count);
+                    for (size_t i = 0; i < vertex_count; ++i) {
+                        primitive_indices[static_cast<size_t>(i)] = static_cast<uint32_t>(i);
+                    }
+                }
+
                 const size_t base_vertex  = vertices->size();
                 const size_t base_index   = indices->size();
 

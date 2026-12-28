@@ -5,8 +5,10 @@
 #include "render_pipeline.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
@@ -25,6 +27,142 @@
 
 
 namespace Coconut {
+    namespace {
+        // ---- 级联阴影 (CSM) 参数 ----
+        // 最大阴影距离 (m): 超过这个视图空间深度的片元不再接收阴影
+        constexpr float k_shadow_max_distance = 45.0f;
+        // practical split 的线性/对数混合系数 (越大越偏向对数分割, 近处越精细)
+        constexpr float k_shadow_split_lambda = 0.5f;
+        // 世界空间深度 bias (m); 写入每级时按该级深度跨度换算为归一化深度
+        constexpr float k_shadow_depth_bias_world = 0.02f;
+        // 拟合每级正交盒时, 向光源方向额外多留的投射物深度范围 (m):
+        // 切片之外但更靠近光源的物体 (树冠/角色上半身等) 也必须能投影到切片上
+        constexpr float k_shadow_caster_near_margin = 20.0f;
+        // 光空间视角距相机沿光线方向的放置距离 (m), 保证深度覆盖整个可视场景
+        constexpr float k_shadow_light_anchor_distance = 60.0f;
+
+        struct ShadowCascadeData {
+            std::array<glm::mat4, k_shadow_cascade_count> matrices{};
+            glm::vec4 splits{1.0f, 2.0f, 4.0f, 8.0f};
+            glm::vec4 bias{0.001f};
+            glm::vec4 texel_world{0.01f};
+        };
+
+        // 按当前相机与方向光拟合 4 级级联的正交裁剪盒:
+        //  - 分割距离: practical split scheme (对数/线性混合), 度量 = 视图空间深度
+        //  - 每级: 取视锥切片 8 个角点的光空间包围盒, 正方形 + 纹素对齐 => 密度均匀且不爬行
+        //  - 深度范围: 切片光空间深度向光源方向扩展 k_shadow_caster_near_margin
+        void computeShadowCascades(const glm::vec3& eye, const glm::mat4& view,
+                                   float fov_radians, float aspect, float camera_near,
+                                   float camera_far, const glm::vec3& light_dir_in,
+                                   uint32_t tile_resolution, ShadowCascadeData& out) {
+            glm::vec3 light_dir = light_dir_in;
+            if (glm::length(light_dir) < 1e-4f) {
+                light_dir = glm::vec3(0.0f, -1.0f, 0.0f);
+            }
+            light_dir = glm::normalize(light_dir);
+
+            const float max_distance = std::max(std::min(camera_far, k_shadow_max_distance),
+                                                std::max(camera_near, 0.001f) + 0.01f);
+            const float near_plane = std::max(camera_near, 0.001f);
+
+            // 分割距离 (每级远平面, 视图空间深度)
+            std::array<float, k_shadow_cascade_count> splits{};
+            for (uint32_t i = 0; i < k_shadow_cascade_count; ++i) {
+                const float p = static_cast<float>(i + 1) / static_cast<float>(k_shadow_cascade_count);
+                const float log_split = near_plane * std::pow(max_distance / near_plane, p);
+                const float uni_split = near_plane + (max_distance - near_plane) * p;
+                splits[i] = k_shadow_split_lambda * log_split +
+                            (1.0f - k_shadow_split_lambda) * uni_split;
+            }
+            splits[k_shadow_cascade_count - 1] = max_distance;
+
+            // 相机基向量 (取自 view 矩阵的行)
+            const glm::vec3 cam_right(view[0][0], view[1][0], view[2][0]);
+            const glm::vec3 cam_up(view[0][1], view[1][1], view[2][1]);
+            const glm::vec3 cam_forward(-view[0][2], -view[1][2], -view[2][2]);
+
+            // 光空间视角: 放在相机后方足够远处沿光线方向看向相机,
+            // 保证视锥切片 (以及切片外投射物) 的光空间深度都是正数
+            const glm::vec3 light_origin = eye - light_dir * k_shadow_light_anchor_distance;
+            const glm::vec3 up_hint =
+                (std::abs(light_dir.y) > 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::mat4 light_view = glm::lookAtRH(light_origin, light_origin + light_dir, up_hint);
+
+            const float tan_half_fov = std::tan(fov_radians * 0.5f);
+
+            float slice_near = near_plane;
+            for (uint32_t c = 0; c < k_shadow_cascade_count; ++c) {
+                const float slice_far = splits[c];
+
+                float min_x = std::numeric_limits<float>::max();
+                float max_x = std::numeric_limits<float>::lowest();
+                float min_y = std::numeric_limits<float>::max();
+                float max_y = std::numeric_limits<float>::lowest();
+                float min_z = std::numeric_limits<float>::max();
+                float max_z = std::numeric_limits<float>::lowest();
+
+                for (int zi = 0; zi < 2; ++zi) {
+                    const float depth = (zi == 0) ? slice_near : slice_far;
+                    const float half_h = tan_half_fov * depth;
+                    const float half_w = half_h * aspect;
+                    for (int yi = -1; yi <= 1; yi += 2) {
+                        for (int xi = -1; xi <= 1; xi += 2) {
+                            const glm::vec3 world_corner =
+                                eye + cam_forward * depth +
+                                cam_right * (half_w * static_cast<float>(xi)) +
+                                cam_up * (half_h * static_cast<float>(yi));
+                            const glm::vec3 lp =
+                                glm::vec3(light_view * glm::vec4(world_corner, 1.0f));
+                            min_x = std::min(min_x, lp.x);
+                            max_x = std::max(max_x, lp.x);
+                            min_y = std::min(min_y, lp.y);
+                            max_y = std::max(max_y, lp.y);
+                            min_z = std::min(min_z, lp.z);
+                            max_z = std::max(max_z, lp.z);
+                        }
+                    }
+                }
+
+                // 正方形正交盒: 两个轴纹素密度一致
+                const float extent = std::max(max_x - min_x, max_y - min_y);
+                const float texel_world = std::max(extent, 1e-3f) / static_cast<float>(tile_resolution);
+
+                // 中心对齐到纹素网格: 相机平移时阴影边缘不会爬行抖动
+                const float center_x =
+                    std::floor(((min_x + max_x) * 0.5f) / texel_world) * texel_world;
+                const float center_y =
+                    std::floor(((min_y + max_y) * 0.5f) / texel_world) * texel_world;
+
+                const float half_extent = texel_world * static_cast<float>(tile_resolution) * 0.5f;
+                const float left = center_x - half_extent;
+                const float right = center_x + half_extent;
+                const float bottom = center_y - half_extent;
+                const float top = center_y + half_extent;
+
+                // 光视图看向 -Z: 点的光空间深度 = -z; 向光源方向扩展 near 以容纳切片外投射物
+                const float near_d = std::max(0.01f, -max_z - k_shadow_caster_near_margin);
+                const float far_d = std::max(near_d + 0.05f, -min_z + 1.0f);
+
+                // Vulkan NDC: y 轴向下, 需要把投影后的 y 取反。
+                // 注意正交盒在光空间的 y 范围一般不对称 (bottom+top != 0),
+                // ortho 矩阵的 y 平移项 -(top+bottom)/(top-bottom) 也必须一起变号:
+                // 只做 light_proj[1][1] *= -1 会把 y_ndc 变成 -(a*y) + c,
+                // 盒内点落到 [4.7, 6.7] 这类越界区间 (整个级联被裁掉/只露一条带),
+                // 表现为转动视角时阴影沿盒边直线消失。
+                // 直接交换 bottom/top 等价于对 NDC y 完整取反: y' = -(a*y + c)。
+                glm::mat4 light_proj = glm::orthoRH_ZO(left, right, top, bottom, near_d, far_d);
+
+                out.matrices[c] = light_proj * light_view;
+                out.splits[c] = slice_far;
+                out.bias[c] = k_shadow_depth_bias_world / (far_d - near_d);
+                out.texel_world[c] = texel_world;
+
+                slice_near = slice_far;
+            }
+        }
+    } // namespace
+
     void RenderPipeline::init(RenderPipelineInitInfo init_info) {
         LOG_INFO("RenderPipeline::init start");
 
@@ -47,8 +185,8 @@ namespace Coconut {
 
         // shadow pass 依赖 storage buffer (由 MainCameraPass::initRingBuffer 创建)
         DirectLightShadowPassInitInfo shadow_init_info{};
-        shadow_init_info.shadow_map_width  = 4096;
-        shadow_init_info.shadow_map_height = 4096;
+        shadow_init_info.shadow_map_width  = k_shadow_atlas_size;
+        shadow_init_info.shadow_map_height = k_shadow_atlas_size;
         m_direct_light_shadow_pass->init(&shadow_init_info);
 
         static_cast<MainCameraPass*>(m_main_camera_pass.get())
@@ -217,6 +355,9 @@ namespace Coconut {
         perframe_object.proj_view_matrix         = projection * view;
         perframe_object.inverse_proj_view_matrix = glm::inverse(perframe_object.proj_view_matrix);
         perframe_object.camera_position          = glm::vec4(eye, 1.0f);
+        // 相机前向 = -view 矩阵第 3 行的旋转部分, 用于级联按视图空间深度选择
+        perframe_object.camera_forward = glm::vec4(
+            glm::vec3(-view[0][2], -view[1][2], -view[2][2]), 0.0f);
 
         // ---- 方向光 (来自 LightComponent) ----
         const entt::entity dir_light_entity = render_scene.directionalLightEntity();
@@ -278,33 +419,33 @@ namespace Coconut {
         perframe_object.camera_near_far = glm::vec4(0.01f, 100.0f, is_srgb ? 1.0f : 0.0f,
                                                     m_ui_settings.glass_opacity);
 
-        // ---- 方向光阴影矩阵 (简单正交投影, 以相机为中心) ----
+        // ---- 方向光级联阴影 (CSM): 4 级级联各自拟合正交裁剪盒 ----
         {
-            glm::vec3 light_dir = glm::normalize(glm::vec3(perframe_object.light_direction));
-            if (glm::length(light_dir) < 1e-4f) {
-                light_dir = glm::vec3(0.0f, -1.0f, 0.0f);
+            const glm::vec3 light_dir =
+                (glm::length(glm::vec3(perframe_object.light_direction)) > 1e-4f)
+                    ? glm::normalize(glm::vec3(perframe_object.light_direction))
+                    : glm::vec3(0.0f, -1.0f, 0.0f);
+
+            ShadowCascadeData cascades{};
+            if (camera) {
+                computeShadowCascades(eye, view, glm::radians(camera->fov_degrees), aspect,
+                                      camera->near_plane, camera->far_plane, light_dir,
+                                      k_shadow_tile_size, cascades);
             }
 
-            const float ortho_size = 20.0f;
-            // 收窄深度范围: 正交投影下 bias 是归一化深度, 深度跨度越大同样的 bias
-            // 换算到世界空间越大 (0.1~100 时 0.003 约等于 0.3m 偏移 -> 接触阴影漏光)。
-            const float near_plane = 5.0f;
-            const float far_plane  = 55.0f;
-            const glm::vec3 light_pos = eye - light_dir * 30.0f;
-            glm::vec3 up = (std::abs(light_dir.y) > 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f)
-                                                            : glm::vec3(0.0f, 1.0f, 0.0f);
-            const glm::mat4 light_view = glm::lookAtRH(light_pos, eye, up);
-            glm::mat4 light_proj = glm::orthoRH_ZO(-ortho_size, ortho_size, -ortho_size, ortho_size,
-                                                   near_plane, far_plane);
-            light_proj[1][1] *= -1.0f; // Vulkan NDC
-
-            perframe_object.light_space_matrix = light_proj * light_view;
+            for (uint32_t c = 0; c < k_shadow_cascade_count; ++c) {
+                perframe_object.light_space_matrices[c] = cascades.matrices[c];
+            }
             const bool shadow_enabled = (dir_light && dir_light->enabled && dir_light->intensity > 0.0f);
-            // bias: 归一化深度单位, 0.0005 * 50m ≈ 2.5cm (沿光方向), 足够压住 acne 又不会让接触阴影脱开
-            perframe_object.shadow_params = glm::vec4(0.0005f, shadow_enabled ? 1.0f : 0.0f, 0.0f, 0.0f);
+            perframe_object.shadow_params = glm::vec4(k_shadow_depth_bias_world,
+                                                      shadow_enabled ? 1.0f : 0.0f,
+                                                      static_cast<float>(k_shadow_cascade_count), 0.0f);
+            perframe_object.cascade_splits      = cascades.splits;
+            perframe_object.cascade_bias        = cascades.bias;
+            perframe_object.cascade_texel_world = cascades.texel_world;
 
             if (m_direct_light_shadow_pass) {
-                m_direct_light_shadow_pass->setLightSpaceMatrix(perframe_object.light_space_matrix);
+                m_direct_light_shadow_pass->setLightSpaceMatrices(cascades.matrices);
             }
         }
 

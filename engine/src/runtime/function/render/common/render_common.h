@@ -25,9 +25,18 @@ namespace Coconut {
     // -------------------------------------------------------------------------
     constexpr uint32_t k_max_frames_in_flight = 3;
 
+    // 级联阴影 (CSM): 4 级级联打包进一张 4096x4096 D32 图集 (2x2 tiles, 每级 2048x2048)。
+    // 每级视图分别用 viewport/scissor 限制在自己的 tile 内渲染;
+    // shader 中 k_shadow_atlas_tiles 必须与此处一致。
+    constexpr uint32_t k_shadow_cascade_count = 4;
+    constexpr uint32_t k_shadow_atlas_tiles   = 2;
+    constexpr uint32_t k_shadow_atlas_size    = 4096;
+    constexpr uint32_t k_shadow_tile_size     = k_shadow_atlas_size / k_shadow_atlas_tiles;
+
     constexpr uint32_t k_max_draw_calls = 1024;
     constexpr uint32_t k_max_bones_per_draw = 64;  // 与 mesh.vert / k_max_skeleton_joints 一致
-    constexpr vk::DeviceSize k_per_frame_section_size = 512;
+    // per-frame 区域: 容纳 proj/view + 4 级级联矩阵 (256B) + 级联参数, 按 256B 对齐
+    constexpr vk::DeviceSize k_per_frame_section_size = 1024;
     // per-draw slot = model_matrix(64) + bone_matrices(64 * 64) = 4160
     // 对齐到 minStorageBufferOffsetAlignment (256) -> 4352
     constexpr vk::DeviceSize k_per_draw_stride = 4352;
@@ -49,6 +58,8 @@ namespace Coconut {
         glm::mat4 proj_view_matrix{1.0f};
         glm::mat4 inverse_proj_view_matrix{1.0f};
         glm::vec4 camera_position{0.0f, 0.0f, 0.0f, 1.0f};
+        // xyz: 相机前向 (世界空间单位向量), w: 预留。级联按视图空间深度选择
+        glm::vec4 camera_forward{0.0f, 0.0f, -1.0f, 0.0f};
         glm::vec4 light_direction{0.0f, -1.0f, 0.0f, 1.0f};   // xyz: 光线传播方向, w: 强度
         glm::vec4 light_color{1.0f, 1.0f, 1.0f, 0.1f};        // rgb: 颜色, w: 环境光强度
         glm::vec4 point_light_position{0.0f, 0.0f, 0.0f, 1.0f}; // xyz: 位置, w: 影响半径
@@ -56,14 +67,22 @@ namespace Coconut {
         // x: near, y: far, z: swapchain 是否 sRGB
         // w: 透明材质的不透明度倍率 (0..1), 由 ImGui 实时调节
         glm::vec4 camera_near_far{0.1f, 100.0f, 0.0f, 1.0f};
-        // 方向光裁剪空间矩阵 (用于阴影贴图采样)
-        glm::mat4 light_space_matrix{1.0f};
-        // x: shadow bias, y: 1=启用阴影, z/w: 预留
-        glm::vec4 shadow_params{0.005f, 1.0f, 0.0f, 0.0f};
+        // 级联阴影: 每级级联各自的光空间裁剪矩阵, 索引 = cascade
+        glm::mat4 light_space_matrices[k_shadow_cascade_count]{};
+        // x: 世界空间深度 bias (m), y: 1 = 启用阴影, z: 级联数, w: 预留
+        glm::vec4 shadow_params{0.015f, 1.0f, static_cast<float>(k_shadow_cascade_count), 0.0f};
+        // 每级级联的视图空间远平面距离 (m), 最后一个即最大阴影距离
+        glm::vec4 cascade_splits{1.0f, 2.0f, 4.0f, 8.0f};
+        // 每级级联的归一化深度 bias (世界 bias / 该级深度跨度)
+        glm::vec4 cascade_bias{0.001f};
+        // 每级级联单个阴影像素对应的世界尺寸 (m), shader 用它做法线偏移
+        glm::vec4 cascade_texel_world{0.01f};
     };
 
-    static_assert(sizeof(MeshPerframeStorageBufferObject) == 304,
+    static_assert(sizeof(MeshPerframeStorageBufferObject) == 560,
                   "MeshPerframeStorageBufferObject layout must match the GLSL std430 block");
+    static_assert(sizeof(MeshPerframeStorageBufferObject) <= k_per_frame_section_size,
+                  "per-frame section is too small for MeshPerframeStorageBufferObject");
 
     // -------------------------------------------------------------------------
     // per-draw storage buffer (set = 0, binding = 1)

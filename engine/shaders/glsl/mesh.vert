@@ -24,13 +24,17 @@ struct PerFrameBufferObject
     mat4 proj_view_matrix;
     mat4 inverse_proj_view_matrix;
     vec4 camera_position;
+    vec4 camera_forward;        // xyz: 相机前向 (世界空间), w: 预留
     vec4 light_direction;       // xyz: 光线传播方向, w: 强度
     vec4 light_color;           // rgb: 颜色, w: 环境光强度
     vec4 point_light_position;  // xyz: 位置, w: 半径
     vec4 point_light_color;     // rgb: 颜色, w: 强度
     vec4 camera_near_far;       // x: near, y: far, z: swapchain 是否 sRGB, w: 透明材质不透明度倍率
-    mat4 light_space_matrix;
-    vec4 shadow_params;         // x: bias, y: enable, z/w: reserved
+    mat4 light_space_matrices[4]; // 级联阴影: 每级的光空间矩阵
+    vec4 shadow_params;         // x: 世界 bias (m), y: 启用, z: 级联数, w: 预留
+    vec4 cascade_splits;        // 每级级联的视图空间远平面距离 (m)
+    vec4 cascade_bias;          // 每级级联的归一化深度 bias
+    vec4 cascade_texel_world;   // 每级级联单像素世界尺寸 (m)
 };
 
 layout(set = 0, binding = 0, std430) readonly buffer PerFrameBuffer

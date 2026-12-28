@@ -1,0 +1,4 @@
+Asset: Lantern_01
+Source: https://polyhaven.com/a/Lantern_01
+License: CC0 1.0 Universal (Poly Haven)
+Files: Lantern_01_1k.gltf + 4 dependencies (1.35 MB)

@@ -1,0 +1,4 @@
+Asset: wooden_table_02
+Source: https://polyhaven.com/a/wooden_table_02
+License: CC0 1.0 Universal (Poly Haven)
+Files: wooden_table_02_1k.gltf + 4 dependencies (0.46 MB)

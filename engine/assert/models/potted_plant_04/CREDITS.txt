@@ -1,0 +1,4 @@
+Asset: potted_plant_04
+Source: https://polyhaven.com/a/potted_plant_04
+License: CC0 1.0 Universal (Poly Haven)
+Files: potted_plant_04_1k.gltf + 4 dependencies (2.02 MB)

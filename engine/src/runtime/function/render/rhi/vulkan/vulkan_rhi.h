@@ -301,6 +301,7 @@ namespace Coconut {
     private:
         vk::Sampler m_nearest_sampler = nullptr;
         vk::Sampler m_linear_sampler  = nullptr;
+        vk::Sampler m_shadow_sampler  = nullptr;
 
         std::map<uint32_t, vk::Sampler> m_mipmap_sampler_map;
     };

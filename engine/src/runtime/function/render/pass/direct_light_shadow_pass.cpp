@@ -39,7 +39,8 @@ namespace Coconut {
         setupFramebuffer();
 
         m_ready = true;
-        LOG_INFO("DirectLightShadowPass::init end ({}x{})", m_shadow_map_width, m_shadow_map_height);
+        LOG_INFO("DirectLightShadowPass::init end ({}x{} atlas, {} cascades)",
+                 m_shadow_map_width, m_shadow_map_height, k_shadow_cascade_count);
     }
 
     void DirectLightShadowPass::setupShadowMap() {
@@ -76,8 +77,9 @@ namespace Coconut {
         view_info.subresourceRange.layerCount     = 1;
         m_shadow_attachment.view = m_rhi->createImageView(view_info);
 
-        // 复用 RHI 默认线性采样器 (ClampToEdge)
-        m_shadow_sampler = m_rhi->getOrCreateDefaultSampler(Default_Sampler_Linear);
+        // 深度比较采样器 (compareEnable = true, LessOrEqual): 供 lighting pass 的
+        // sampler2DShadow 硬件 2x2 PCF 使用。与 RHI 默认采样器共享静态缓存。
+        m_shadow_sampler = m_rhi->getOrCreateDefaultSampler(Default_Sampler_Shadow);
     }
 
     void DirectLightShadowPass::setupRenderPass() {
@@ -337,26 +339,7 @@ namespace Coconut {
 
         m_rhi->cmdBeginRenderPass(cmd, rp_info);
 
-        vk::Viewport viewport{};
-        viewport.x        = 0.0f;
-        viewport.y        = 0.0f;
-        viewport.width    = static_cast<float>(m_shadow_map_width);
-        viewport.height   = static_cast<float>(m_shadow_map_height);
-        viewport.minDepth = 0.0f;
-        viewport.maxDepth = 1.0f;
-        m_rhi->cmdSetViewport(cmd, viewport);
-
-        vk::Rect2D scissor{};
-        scissor.offset = vk::Offset2D{0, 0};
-        scissor.extent = vk::Extent2D{m_shadow_map_width, m_shadow_map_height};
-        m_rhi->cmdSetScissor(cmd, scissor);
-
-        // 背面剔除后不再需要那么大的深度偏移; 过大的偏移会把阴影从接触面推开
-        cmd.setDepthBias(1.0f, 0.0f, 1.5f);
-
         m_rhi->cmdBindPipeline(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline);
-        cmd.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eVertex, 0,
-                          sizeof(glm::mat4), &m_light_space_matrix);
 
         auto& mesh_buffer = m_global_render_resource->_meshBuffer;
         std::vector<vk::Buffer> vertex_buffers = {mesh_buffer._vertex_position_buffer._buffer_,
@@ -365,24 +348,51 @@ namespace Coconut {
         m_rhi->cmdBindVertexBuffers(cmd, 0, vertex_buffers, offsets);
         m_rhi->cmdBindIndexBuffer(cmd, mesh_buffer._index_buffer._buffer_, vk::IndexType::eUint32);
 
-        auto draw_list = [&](const std::vector<RenderDrawCall>& draws, uint32_t base_slot) {
+        const uint32_t tile_w = m_shadow_map_width / k_shadow_atlas_tiles;
+        const uint32_t tile_h = m_shadow_map_height / k_shadow_atlas_tiles;
+
+        // 不透明物体投射阴影 (透明物体先不参与, 避免玻璃遮挡阴影)
+        const auto& draws = m_global_render_resource->_opaque_draw_calls;
+
+        // 4 级级联共用一次 render pass: 清屏一次, 每级用 viewport/scissor 写自己的 tile
+        for (uint32_t cascade = 0; cascade < k_shadow_cascade_count; ++cascade) {
+            const uint32_t tile_x = (cascade % k_shadow_atlas_tiles) * tile_w;
+            const uint32_t tile_y = (cascade / k_shadow_atlas_tiles) * tile_h;
+
+            vk::Viewport viewport{};
+            viewport.x        = static_cast<float>(tile_x);
+            viewport.y        = static_cast<float>(tile_y);
+            viewport.width    = static_cast<float>(tile_w);
+            viewport.height   = static_cast<float>(tile_h);
+            viewport.minDepth = 0.0f;
+            viewport.maxDepth = 1.0f;
+            m_rhi->cmdSetViewport(cmd, viewport);
+
+            vk::Rect2D scissor{};
+            scissor.offset = vk::Offset2D{static_cast<int32_t>(tile_x), static_cast<int32_t>(tile_y)};
+            scissor.extent = vk::Extent2D{tile_w, tile_h};
+            m_rhi->cmdSetScissor(cmd, scissor);
+
+            // 背面剔除后不再需要那么大的深度偏移; 过大的偏移会把阴影从接触面推开
+            cmd.setDepthBias(1.0f, 0.0f, 1.5f);
+
+            const glm::mat4& light_space_matrix = m_light_space_matrices[cascade];
+            cmd.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eVertex, 0,
+                              sizeof(glm::mat4), &light_space_matrix);
+
             for (uint32_t i = 0; i < draws.size(); ++i) {
                 const auto& dc = draws[i];
                 if (dc.index_count == 0) continue;
-                const uint32_t slot = base_slot + i;
-                if (slot >= k_max_draw_calls) break;
+                if (i >= k_max_draw_calls) break;
 
                 const std::vector<uint32_t> dynamic_offsets = {
-                    static_cast<uint32_t>(k_per_draw_offset + frame_index * k_per_draw_frame_stride + slot * k_per_draw_stride)};
+                    static_cast<uint32_t>(k_per_draw_offset + frame_index * k_per_draw_frame_stride + i * k_per_draw_stride)};
 
                 m_rhi->cmdBindDescriptorSets(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline_layout,
                                              0, 1, m_descriptor_set, dynamic_offsets);
                 m_rhi->cmdDrewIndexed(cmd, dc.index_count, 1, dc.index_start, 0, 0);
             }
-        };
-
-        // 不透明物体投射阴影 (透明物体先不参与, 避免玻璃遮挡阴影)
-        draw_list(m_global_render_resource->_opaque_draw_calls, 0);
+        }
 
         m_rhi->cmdEndRenderPass(cmd);
     }

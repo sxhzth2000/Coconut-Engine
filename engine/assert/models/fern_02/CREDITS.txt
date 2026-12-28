@@ -1,0 +1,4 @@
+Asset: fern_02
+Source: https://polyhaven.com/a/fern_02
+License: CC0 1.0 Universal (Poly Haven)
+Files: fern_02_1k.gltf + 4 dependencies (1.09 MB)

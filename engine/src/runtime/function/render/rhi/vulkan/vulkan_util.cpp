@@ -1,5 +1,7 @@
 #include "vulkan_util.h"
 
+#include <algorithm>
+
 #include "runtime/core/base/asset_path.h"
 
 namespace Coconut
@@ -87,6 +89,9 @@ namespace Coconut
                 if (m_linear_sampler) {
                     device.destroySampler(m_linear_sampler);
                 }
+                if (m_shadow_sampler) {
+                    device.destroySampler(m_shadow_sampler);
+                }
             } catch (const vk::SystemError& err) {
                 LOG_WARN("VulkanUtil::resetSamplerCache: {}", err.what());
             }
@@ -94,6 +99,7 @@ namespace Coconut
 
         m_nearest_sampler = nullptr;
         m_linear_sampler  = nullptr;
+        m_shadow_sampler  = nullptr;
     }
 
     vk::Sampler VulkanUtil::getOrCreateNearestSampler(vk::PhysicalDevice physical_device, vk::Device device) {
@@ -125,6 +131,14 @@ namespace Coconut
     vk::Sampler VulkanUtil::getOrCreateLinearSampler(vk::PhysicalDevice physical_device, vk::Device device) {
 
         if (m_linear_sampler == nullptr) {
+            // 各向异性过滤: 掠射角下 (如地板) 单个像素覆盖几十个纹素,
+            // 仅靠三线性 mip 会过度模糊, 开启各向异性才能保留纹理细节且无走样。
+            float max_anisotropy = 1.0f;
+            if (physical_device) {
+                max_anisotropy = physical_device.getProperties().limits.maxSamplerAnisotropy;
+            }
+            const bool anisotropic = (max_anisotropy > 1.0f);
+
             vk::SamplerCreateInfo sampler_info{};
             sampler_info.magFilter = vk::Filter::eLinear;
             sampler_info.minFilter = vk::Filter::eLinear;
@@ -133,8 +147,8 @@ namespace Coconut
             sampler_info.addressModeV = vk::SamplerAddressMode::eRepeat;
             sampler_info.addressModeW = vk::SamplerAddressMode::eRepeat;
             sampler_info.mipLodBias = 0.0f;
-            sampler_info.anisotropyEnable = vk::False;
-            sampler_info.maxAnisotropy = 1.0f;
+            sampler_info.anisotropyEnable = anisotropic ? vk::True : vk::False;
+            sampler_info.maxAnisotropy = anisotropic ? std::min(16.0f, max_anisotropy) : 1.0f;
             sampler_info.compareEnable = vk::False;
             sampler_info.compareOp = vk::CompareOp::eAlways;
             sampler_info.minLod = 0.0f;
@@ -146,5 +160,32 @@ namespace Coconut
             return m_linear_sampler;
         }
         return m_linear_sampler;
+    }
+
+    vk::Sampler VulkanUtil::getOrCreateShadowSampler(vk::PhysicalDevice physical_device, vk::Device device) {
+        if (m_shadow_sampler == nullptr) {
+            vk::SamplerCreateInfo sampler_info{};
+            // 比较采样器: 用线性过滤让每次 tap 自带 2x2 双线性 PCF,
+            // 再配合 shader 里的 5x5 固定核得到平滑的阴影边缘。
+            sampler_info.magFilter = vk::Filter::eLinear;
+            sampler_info.minFilter = vk::Filter::eLinear;
+            sampler_info.mipmapMode = vk::SamplerMipmapMode::eNearest;
+            sampler_info.addressModeU = vk::SamplerAddressMode::eClampToEdge;
+            sampler_info.addressModeV = vk::SamplerAddressMode::eClampToEdge;
+            sampler_info.addressModeW = vk::SamplerAddressMode::eClampToEdge;
+            sampler_info.mipLodBias = 0.0f;
+            sampler_info.anisotropyEnable = vk::False;
+            sampler_info.maxAnisotropy = 1.0f;
+            sampler_info.compareEnable = vk::True;
+            sampler_info.compareOp = vk::CompareOp::eLessOrEqual;
+            sampler_info.minLod = 0.0f;
+            sampler_info.maxLod = 0.0f;
+            sampler_info.borderColor = vk::BorderColor::eFloatOpaqueBlack;
+            sampler_info.unnormalizedCoordinates = vk::False;
+
+            m_shadow_sampler = device.createSampler(sampler_info);
+            return m_shadow_sampler;
+        }
+        return m_shadow_sampler;
     }
 } // namespace vkutil

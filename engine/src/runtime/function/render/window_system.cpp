@@ -19,6 +19,7 @@ namespace Coconut {
 
         m_width=create_info.width;
         m_height=create_info.height;
+        m_is_fullscreen = create_info.is_fullscreen;
 
         // 1. 初始化 GLFW
         if (!glfwInit()) {
@@ -37,17 +38,31 @@ namespace Coconut {
         // 隐藏窗口可以彻底避免 "先白后黑" 的闪烁。
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 
-
-
         // 3. 创建窗口
-        m_window = glfwCreateWindow(m_width, m_height, m_title.c_str(), nullptr, nullptr);
+        // 全屏: 用主显示器的当前视频模式创建无边框全屏窗口 (分辨率跟随桌面)。
+        // 窗口化: 按 create_info 的 width/height 创建。
+        GLFWmonitor* monitor = nullptr;
+        if (m_is_fullscreen) {
+            monitor = glfwGetPrimaryMonitor();
+            const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+            if (mode) {
+                m_width  = mode->width;
+                m_height = mode->height;
+            } else {
+                LOG_WARN("WindowSystem: no primary monitor/video mode, falling back to windowed mode");
+                m_is_fullscreen = false;
+                monitor = nullptr;
+            }
+        }
+        m_window = glfwCreateWindow(m_width, m_height, m_title.c_str(), monitor, nullptr);
         if (!m_window) {
             LOG_ERROR("Failed to create GLFW window");
             glfwTerminate();
             return ;
         }
 
-        LOG_INFO("Created GLFW window");
+        LOG_INFO("Created GLFW window ({}x{}, {})", m_width, m_height,
+                 m_is_fullscreen ? "fullscreen" : "windowed");
 
         // Setup input callbacks
         glfwSetWindowUserPointer(m_window, this);

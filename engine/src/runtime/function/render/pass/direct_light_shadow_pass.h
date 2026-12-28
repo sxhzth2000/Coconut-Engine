@@ -1,8 +1,13 @@
 //
-// DirectLightShadowPass: directional light shadow map (depth-only)
+// DirectLightShadowPass: directional light cascaded shadow map (depth-only)
+//
+// 一张 4096x4096 D32 图集按 2x2 切成 k_shadow_cascade_count (4) 个 tile,
+// 每级级联用 viewport/scissor 写自己的 tile, 由 RenderPipeline 每帧提供
+// 各级的光空间矩阵 (近级覆盖小范围高密度, 远级覆盖大范围)。
 //
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -16,8 +21,8 @@
 namespace Coconut {
 
     struct DirectLightShadowPassInitInfo : RenderPassInitInfo {
-        uint32_t shadow_map_width  = 4096;
-        uint32_t shadow_map_height = 4096;
+        uint32_t shadow_map_width  = k_shadow_atlas_size;
+        uint32_t shadow_map_height = k_shadow_atlas_size;
     };
 
     class DirectLightShadowPass : public RenderPass {
@@ -32,9 +37,13 @@ namespace Coconut {
         vk::Sampler   shadowSampler() const { return m_shadow_sampler; }
         bool          isReady() const { return m_ready; }
 
-        // 由 RenderPipeline 每帧设置 (基于方向光方向/场景相机)
-        void setLightSpaceMatrix(const glm::mat4& m) { m_light_space_matrix = m; }
-        const glm::mat4& lightSpaceMatrix() const { return m_light_space_matrix; }
+        // 由 RenderPipeline 每帧设置: 每级级联的光空间裁剪矩阵 (基于方向光/场景相机拟合)
+        void setLightSpaceMatrices(const std::array<glm::mat4, k_shadow_cascade_count>& matrices) {
+            m_light_space_matrices = matrices;
+        }
+        const std::array<glm::mat4, k_shadow_cascade_count>& lightSpaceMatrices() const {
+            return m_light_space_matrices;
+        }
 
     private:
         void setupShadowMap();
@@ -45,11 +54,11 @@ namespace Coconut {
         void setupDescriptorSet();
 
     private:
-        uint32_t m_shadow_map_width{4096};
-        uint32_t m_shadow_map_height{4096};
+        uint32_t m_shadow_map_width{k_shadow_atlas_size};
+        uint32_t m_shadow_map_height{k_shadow_atlas_size};
         bool     m_ready{false};
 
-        glm::mat4 m_light_space_matrix{1.0f};
+        std::array<glm::mat4, k_shadow_cascade_count> m_light_space_matrices{};
 
         FramebufferAttachment m_shadow_attachment{};
         vk::Sampler           m_shadow_sampler{nullptr};

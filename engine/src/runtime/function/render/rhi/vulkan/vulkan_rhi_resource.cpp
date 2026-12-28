@@ -215,6 +215,13 @@ namespace Coconut {
             return m_linear_sampler;
         }
 
+        if (type == Default_Sampler_Shadow) {
+            if (m_shadow_sampler == nullptr) {
+                m_shadow_sampler = VulkanUtil::getOrCreateShadowSampler(m_physical_device, m_device);
+            }
+            return m_shadow_sampler;
+        }
+
         if (m_nearest_sampler == nullptr) {
             m_nearest_sampler = VulkanUtil::getOrCreateNearestSampler(m_physical_device, m_device);
         }

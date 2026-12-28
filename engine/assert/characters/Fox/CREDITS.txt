@@ -1,0 +1,3 @@
+Model: Fox
+Source: https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox
+License: CC0 1.0 / CC-BY 4.0 (see upstream LICENSE.md)

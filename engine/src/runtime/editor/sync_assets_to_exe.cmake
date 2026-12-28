@@ -24,8 +24,12 @@ foreach(rel IN LISTS asset_files)
     set(dst_file "${DST}/${rel}")
 
     if(rel MATCHES "\\.cscene$")
-        # 场景存档归 exe 目录所有, 永不从源目录覆盖。
-        continue()
+        # 场景存档归 exe 目录所有: 目标已存在时永不覆盖运行时存档;
+        # 仅当 exe 目录还没有同名场景时, 才把源目录里的场景作为初始默认场景复制过去
+        # (否则全新构建目录启动后会是一个空场景)。
+        if(EXISTS "${dst_file}")
+            continue()
+        endif()
     endif()
 
     get_filename_component(dst_dir "${dst_file}" DIRECTORY)

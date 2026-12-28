@@ -17,13 +17,17 @@ struct PerFrameBufferObject
     mat4 proj_view_matrix;
     mat4 inverse_proj_view_matrix;
     vec4 camera_position;
+    vec4 camera_forward;        // xyz: 相机前向 (世界空间), w: 预留
     vec4 light_direction;       // xyz: 光线传播方向, w: 强度
     vec4 light_color;           // rgb: 颜色, w: 环境光强度
     vec4 point_light_position;  // xyz: 位置, w: 半径
     vec4 point_light_color;     // rgb: 颜色, w: 强度
     vec4 camera_near_far;       // x: near, y: far, z: swapchain 是否 sRGB, w: 透明材质不透明度倍率
-    mat4 light_space_matrix;
-    vec4 shadow_params;         // x: bias, y: enable, z/w: reserved
+    mat4 light_space_matrices[4]; // 级联阴影: 每级级联的光空间矩阵
+    vec4 shadow_params;         // x: 世界空间深度 bias (m), y: 启用, z: 级联数, w: 预留
+    vec4 cascade_splits;        // 每级级联的视图空间远平面距离 (m)
+    vec4 cascade_bias;          // 每级级联的归一化深度 bias
+    vec4 cascade_texel_world;   // 每级级联单像素对应的世界尺寸 (m)
 };
 
 layout(set = 0, binding = 4, std430) readonly buffer PerFrameBuffer
@@ -35,8 +39,9 @@ layout(set = 0, binding = 4, std430) readonly buffer PerFrameBuffer
 // 未加载时绑定默认 1x1 黑色贴图, 环境光贡献为 0 (退化到 frame.light_color.w)
 layout(set = 0, binding = 5) uniform sampler2D in_environment_map;
 
-// 方向光阴影贴图 (depth)
-layout(set = 0, binding = 6) uniform sampler2D in_shadow_map;
+// 方向光级联阴影贴图 (depth, 4 级级联打包在 2x2 图集里)
+// 硬件比较采样器 (less-or-equal): texture() 返回 [0,1] 可见度, 每次 tap 自带 2x2 PCF
+layout(set = 0, binding = 6) uniform sampler2DShadow in_shadow_map;
 
 layout(location = 0) in vec2 in_texcoord;
 layout(location = 0) out vec4 out_color;
@@ -143,68 +148,116 @@ float environmentMaxLod()
     return max(float(textureQueryLevels(in_environment_map) - 1), 0.0);
 }
 
+// -----------------------------------------------------------------------------
+// 级联阴影 (CSM)
+//
+// 4 级级联打包在一张 2x2 图集内 (每级一个 tile), 每级有独立光空间矩阵。
+// 纹素的世界尺寸分级递增: 近处用高密度 tile -> 边缘细腻; 远处用大范围 tile
+// -> 不再像单张固定 40m 正交盒那样出界后阴影直接消失。
+// -----------------------------------------------------------------------------
+const int   k_shadow_cascade_count = 4;
+const float k_shadow_atlas_tiles   = 2.0;
+
+// 单级级联阴影因子: 0 = 受光, 1 = 完全在阴影内
+float sampleCascadeShadow(int cascade, vec3 world_position, vec3 N, float n_dot_l)
+{
+    const float texel_world = frame.cascade_texel_world[cascade];
+
+    // 沿法线做亚纹素级偏移压住自遮挡 (斜率越大偏移越大), 配合较小深度 bias,
+    // 比单纯加大深度 bias 更不容易 peter-panning
+    vec3 offset_position = world_position + N * (1.0 - n_dot_l) * texel_world * 1.5;
+
+    vec4 light_space_pos = frame.light_space_matrices[cascade] * vec4(offset_position, 1.0);
+    vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
+
+    // NDC xy [-1,1] -> UV [0,1]; Vulkan 深度已是 [0,1]
+    vec2 local_uv = proj_coords.xy * 0.5 + 0.5;
+
+    // 超出该级级联的裁剪范围 -> 认为受光
+    if (proj_coords.z <= 0.0 || proj_coords.z >= 1.0 ||
+        local_uv.x < 0.0 || local_uv.x > 1.0 || local_uv.y < 0.0 || local_uv.y > 1.0)
+    {
+        return 0.0;
+    }
+
+    // 归一化深度 bias (每级级联深度跨度不同, 由 CPU 按级换算)
+    const float bias = max(frame.cascade_bias[cascade] * (1.0 - n_dot_l),
+                           frame.cascade_bias[cascade] * 0.25);
+    const float ref_depth = proj_coords.z - bias;
+
+    // 图集定位: 2x2 tile
+    const vec2 atlas_size = vec2(textureSize(in_shadow_map, 0));
+    const vec2 texel_atlas = 1.0 / atlas_size; // 一个阴影像素在图集 UV 中的步长
+    const float tile_scale = 1.0 / k_shadow_atlas_tiles;
+    const vec2 tile_origin = vec2(float(cascade % 2), float(cascade / 2)) * tile_scale;
+
+    // 基址留在 tile 内 (留 2 个像素余量给 5x5 核), 避免采到相邻级联的 tile
+    const vec2 margin = texel_atlas * 2.5;
+    vec2 base_uv = tile_origin + local_uv * tile_scale;
+    base_uv = clamp(base_uv, tile_origin + margin, tile_origin + tile_scale - margin);
+
+    // 5x5 固定方向 PCF (二项式权重 1 4 6 4 1), 配合硬件 2x2 比较过滤 => 约 6x6 像素平滑。
+    // 不做逐像素随机旋转: 固定核没有 dither 噪点, 边缘干净不发毛。
+    const float kernel[5] = float[](0.0625, 0.25, 0.375, 0.25, 0.0625);
+    const vec2 tap_min = tile_origin + texel_atlas * 0.5;
+    const vec2 tap_max = tile_origin + tile_scale - texel_atlas * 0.5;
+
+    float visibility = 0.0;
+    for (int x = -2; x <= 2; ++x)
+    {
+        for (int y = -2; y <= 2; ++y)
+        {
+            vec2 tap_uv = clamp(base_uv + vec2(float(x), float(y)) * texel_atlas, tap_min, tap_max);
+            visibility += kernel[x + 2] * kernel[y + 2] *
+                          texture(in_shadow_map, vec3(tap_uv, ref_depth));
+        }
+    }
+
+    return 1.0 - visibility;
+}
+
 float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
 {
     if (frame.shadow_params.y < 0.5) {
         return 0.0;
     }
 
-    // 沿法线做少量偏移，减少自遮挡(acne)同时避免过度 peter-panning。
-    // 正交阴影图 40m/4096 ≈ 9.8mm 一个纹素，1 个纹素左右的偏移足够压住 acne。
-    float n_dot_l = max(dot(N, L), 0.0);
-    vec3 normal_offset = N * (1.0 - n_dot_l) * 0.01;
-    vec4 light_space_pos = frame.light_space_matrix * vec4(world_position + normal_offset, 1.0);
-    vec3 proj_coords = light_space_pos.xyz / light_space_pos.w;
+    const float n_dot_l = max(dot(N, L), 0.0);
 
-    // NDC xy [-1,1] -> UV [0,1]; Vulkan 深度已是 [0,1]
-    proj_coords.xy = proj_coords.xy * 0.5 + 0.5;
-
-    // 边界检查: 包含 z < 0 (片元在光源近平面之前)
-    if (proj_coords.z < 0.0 || proj_coords.z > 1.0 ||
-        proj_coords.x < 0.0 || proj_coords.x > 1.0 ||
-        proj_coords.y < 0.0 || proj_coords.y > 1.0) {
+    // 视图空间深度 (沿相机前向的投影距离), 与 CPU 端分割平面使用同一度量
+    const float view_depth = dot(world_position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    const float max_distance = frame.cascade_splits.w;
+    if (view_depth <= 0.0 || view_depth >= max_distance) {
         return 0.0;
     }
 
-    float current_depth = proj_coords.z;
+    int cascade = 0;
+    if (view_depth >= frame.cascade_splits.x) cascade = 1;
+    if (view_depth >= frame.cascade_splits.y) cascade = 2;
+    if (view_depth >= frame.cascade_splits.z) cascade = 3;
 
-    // clamp dot(N,L), 避免背光面 bias 异常放大
-    float bias = max(frame.shadow_params.x * (1.0 - n_dot_l), frame.shadow_params.x * 0.15);
+    float shadow = sampleCascadeShadow(cascade, world_position, N, n_dot_l);
 
-    vec2 texel_size = 1.0 / vec2(textureSize(in_shadow_map, 0));
-
-    // 透视投影下, 远处纹素覆盖的世界面积更大, 按 w 缩放偏移;
-    // 正交投影下 w = 1, 缩放因子退化为常数, 不影响结果
-    // 5x5 核相邻采样间隔 1 个纹素 (之前 0.12 让整个核只有 ±0.24 纹素, 等于没做 PCF)
-    float pcf_scale = max(light_space_pos.w, 1.0) * 1.0;
-
-    // 用屏幕坐标抖动旋转采样核, 打散固定采样的规律性图案
-    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-    float angle = jitter * 6.2831853;
-    float c = cos(angle);
-    float s = sin(angle);
-    mat2 rot = mat2(c, -s, s, c);
-
-    // 5x5 PCF + 轻微加权，边缘更柔和
-    const float kernel[5] = float[](0.135, 0.225, 0.28, 0.225, 0.135);
-    float shadow = 0.0;
-    float weight_sum = 0.0;
-    for (int x = -2; x <= 2; ++x) {
-        for (int y = -2; y <= 2; ++y) {
-            float w = kernel[x + 2] * kernel[y + 2];
-            vec2 offset = rot * vec2(float(x), float(y)) * texel_size * pcf_scale;
-            float pcf_depth = texture(in_shadow_map, proj_coords.xy + offset).r;
-            shadow += ((current_depth - bias > pcf_depth) ? 1.0 : 0.0) * w;
-            weight_sum += w;
+    // 级联交界处混合: 本级最后 12% 距离内平滑过渡到下一级, 消除级联接缝
+    if (cascade < k_shadow_cascade_count - 1)
+    {
+        const float cascade_near = (cascade == 0) ? 0.0 : frame.cascade_splits[cascade - 1];
+        const float cascade_far  = frame.cascade_splits[cascade];
+        const float t = (view_depth - cascade_near) / max(cascade_far - cascade_near, 1e-4);
+        const float blend_band = 0.12;
+        if (t > 1.0 - blend_band)
+        {
+            const float next_shadow = sampleCascadeShadow(cascade + 1, world_position, N, n_dot_l);
+            shadow = mix(shadow, next_shadow, smoothstep(1.0 - blend_band, 1.0, t));
         }
     }
-    shadow /= max(weight_sum, 0.0001);
+    else
+    {
+        // 最后一级阴影距离尽头渐隐, 避免出现硬切边
+        shadow *= 1.0 - smoothstep(0.92, 1.0, view_depth / max_distance);
+    }
 
-    // 距离阴影边界渐隐，避免硬切
-    vec2 fade_uv = smoothstep(vec2(0.0), vec2(0.05), proj_coords.xy) *
-                   (1.0 - smoothstep(vec2(0.95), vec2(1.0), proj_coords.xy));
-    float edge_fade = fade_uv.x * fade_uv.y;
-    return shadow * edge_fade;
+    return shadow;
 }
 
 // 环境 BRDF 近似 (Karis 2013, UE4 的 split-sum 简化版)

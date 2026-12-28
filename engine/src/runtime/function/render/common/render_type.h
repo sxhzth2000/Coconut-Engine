@@ -255,7 +255,10 @@ namespace Coconut {
     enum RHIDefaultSamplerType
     {
         Default_Sampler_Linear,
-        Default_Sampler_Nearest
+        Default_Sampler_Nearest,
+        // 深度比较采样器: compareEnable=true, compareOp=LessOrEqual。
+        // 配合 GLSL sampler2DShadow 使用, 硬件自动做 2x2 PCF。
+        Default_Sampler_Shadow
     };
 
 

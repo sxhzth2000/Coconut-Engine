@@ -77,6 +77,7 @@ namespace Coconut {
         //    若要支持 device 重建, 需要给 VulkanUtil 增加 resetDeviceCache()。
         m_nearest_sampler = nullptr;
         m_linear_sampler  = nullptr;
+        m_shadow_sampler  = nullptr;
         for (auto& entry : m_mipmap_sampler_map) {
             entry.second = nullptr;
         }

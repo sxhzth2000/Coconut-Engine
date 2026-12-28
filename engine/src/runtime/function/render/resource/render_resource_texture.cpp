@@ -82,11 +82,76 @@ namespace Coconut {
     Texture RenderResource::createTextureFromPixels(const unsigned char* pixels, uint32_t width,
                                                     uint32_t height, bool is_srgb) {
         Texture texture;
+        if (!pixels || width == 0 || height == 0) {
+            return texture;
+        }
+
+        // mip 链: 逐级 2x2 box 下采样到 1x1。
+        // 没有 mip 级时, 远处或掠射角下的高频图案 (如地板砖缝) 会被欠采样,
+        // 产生摩尔纹 (砖缝断裂成斜向的点/线), 因此必须生成完整 mip 链,
+        // 配合线性采样器的各向异性过滤使用。
+        const uint32_t mip_count =
+            static_cast<uint32_t>(std::floor(std::log2(static_cast<float>(std::max(width, height))))) + 1;
+
+        std::vector<std::vector<unsigned char>> mip_pixels(mip_count);
+        std::vector<uint32_t>                   mip_widths(mip_count);
+        std::vector<uint32_t>                   mip_heights(mip_count);
+        mip_pixels[0].assign(pixels, pixels + static_cast<size_t>(width) * height * 4);
+        mip_widths[0]  = width;
+        mip_heights[0] = height;
+
+        // sRGB 贴图的 mip 下采样需要在线性空间做平均, 否则整体会偏暗
+        auto srgb_to_linear = [](float c) -> float {
+            return (c <= 0.04045f) ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        };
+        auto linear_to_srgb = [](float c) -> float {
+            return (c <= 0.0031308f) ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+        };
+
+        for (uint32_t m = 1; m < mip_count; ++m) {
+            const uint32_t pw = mip_widths[m - 1];
+            const uint32_t ph = mip_heights[m - 1];
+            const uint32_t cw = std::max(1u, pw >> 1);
+            const uint32_t ch = std::max(1u, ph >> 1);
+            mip_widths[m]  = cw;
+            mip_heights[m] = ch;
+
+            const std::vector<unsigned char>& src = mip_pixels[m - 1];
+            std::vector<unsigned char>&       dst = mip_pixels[m];
+            dst.resize(static_cast<size_t>(cw) * ch * 4);
+            for (uint32_t y = 0; y < ch; ++y) {
+                for (uint32_t x = 0; x < cw; ++x) {
+                    const uint32_t sx0 = std::min(x * 2, pw - 1);
+                    const uint32_t sx1 = std::min(x * 2 + 1, pw - 1);
+                    const uint32_t sy0 = std::min(y * 2, ph - 1);
+                    const uint32_t sy1 = std::min(y * 2 + 1, ph - 1);
+                    const unsigned char* p00 = &src[(static_cast<size_t>(sy0) * pw + sx0) * 4];
+                    const unsigned char* p10 = &src[(static_cast<size_t>(sy0) * pw + sx1) * 4];
+                    const unsigned char* p01 = &src[(static_cast<size_t>(sy1) * pw + sx0) * 4];
+                    const unsigned char* p11 = &src[(static_cast<size_t>(sy1) * pw + sx1) * 4];
+                    unsigned char*       out = &dst[(static_cast<size_t>(y) * cw + x) * 4];
+
+                    for (int c = 0; c < 3; ++c) {
+                        float v = 0.25f * (p00[c] + p10[c] + p01[c] + p11[c]);
+                        if (is_srgb) {
+                            v = linear_to_srgb(0.25f * (srgb_to_linear(p00[c] / 255.0f) +
+                                                        srgb_to_linear(p10[c] / 255.0f) +
+                                                        srgb_to_linear(p01[c] / 255.0f) +
+                                                        srgb_to_linear(p11[c] / 255.0f))) * 255.0f;
+                        }
+                        out[c] = static_cast<unsigned char>(std::min(255.0f, std::max(0.0f, std::floor(v + 0.5f))));
+                    }
+                    // alpha 始终是线性数据, 直接平均
+                    const float a = 0.25f * (p00[3] + p10[3] + p01[3] + p11[3]);
+                    out[3] = static_cast<unsigned char>(std::min(255.0f, std::max(0.0f, std::floor(a + 0.5f))));
+                }
+            }
+        }
 
         vk::ImageCreateInfo image_info{};
         image_info.imageType   = vk::ImageType::e2D;
         image_info.extent      = vk::Extent3D(width, height, 1);
-        image_info.mipLevels   = 1;
+        image_info.mipLevels   = mip_count;
         image_info.arrayLayers = 1;
         image_info.format      = is_srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
         image_info.tiling      = vk::ImageTiling::eOptimal;
@@ -101,21 +166,38 @@ namespace Coconut {
             return texture;
         }
 
-        // staging buffer -> image
-        const vk::DeviceSize image_size = static_cast<vk::DeviceSize>(width) * height * 4;
+        // 所有 mip 级打包进同一个 staging buffer (RGBA8 每纹素 4 字节, 偏移天然对齐)
+        std::vector<vk::DeviceSize> mip_offsets(mip_count);
+        std::vector<unsigned char>  staging_data;
+        size_t                      total_bytes = 0;
+        for (const std::vector<unsigned char>& level : mip_pixels) {
+            total_bytes += level.size();
+        }
+        staging_data.reserve(total_bytes);
+        for (uint32_t m = 0; m < mip_count; ++m) {
+            mip_offsets[m] = static_cast<vk::DeviceSize>(staging_data.size());
+            staging_data.insert(staging_data.end(), mip_pixels[m].begin(), mip_pixels[m].end());
+            mip_pixels[m].clear();
+            mip_pixels[m].shrink_to_fit();
+        }
+
+        const vk::DeviceSize image_size = static_cast<vk::DeviceSize>(staging_data.size());
 
         vk::Buffer    staging_buffer{nullptr};
         VmaAllocation staging_allocation{nullptr};
 
         m_rhi->createBufferVMA(image_size, vk::BufferUsageFlagBits::eTransferSrc,
                                VMA_MEMORY_USAGE_CPU_TO_GPU, staging_buffer, staging_allocation);
-        m_rhi->mapBufferMemory(staging_allocation, pixels, image_size);
+        m_rhi->mapBufferMemory(staging_allocation, staging_data.data(), image_size);
 
         m_rhi->transitionImageLayout(texture._image_, vk::ImageLayout::eUndefined,
-                                     vk::ImageLayout::eTransferDstOptimal, 1, 1);
-        m_rhi->copyBufferToImage(staging_buffer, texture._image_, width, height, 1);
+                                     vk::ImageLayout::eTransferDstOptimal, mip_count, 1);
+        for (uint32_t m = 0; m < mip_count; ++m) {
+            m_rhi->copyBufferToImageMip(staging_buffer, texture._image_, mip_widths[m],
+                                        mip_heights[m], m, mip_offsets[m], 1);
+        }
         m_rhi->transitionImageLayout(texture._image_, vk::ImageLayout::eTransferDstOptimal,
-                                     vk::ImageLayout::eShaderReadOnlyOptimal, 1, 1);
+                                     vk::ImageLayout::eShaderReadOnlyOptimal, mip_count, 1);
 
         m_rhi->destroyBuffer(staging_buffer, staging_allocation);
 
@@ -125,7 +207,7 @@ namespace Coconut {
         view_info.format                          = image_info.format;
         view_info.subresourceRange.aspectMask     = vk::ImageAspectFlagBits::eColor;
         view_info.subresourceRange.baseMipLevel   = 0;
-        view_info.subresourceRange.levelCount     = 1;
+        view_info.subresourceRange.levelCount     = mip_count;
         view_info.subresourceRange.baseArrayLayer = 0;
         view_info.subresourceRange.layerCount     = 1;
 

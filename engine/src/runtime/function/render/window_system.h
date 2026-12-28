@@ -13,7 +13,8 @@ namespace Coconut {
         int         width{1280};
         int         height{720};
         std::string title{"CoconutEngine"};
-        bool        is_fullscreen{false};
+        // 默认全屏 (桌面分辨率无边框全屏)；置 false 则使用上面的 width/height 窗口化
+        bool        is_fullscreen{true};
     };
 
     class WindowSystem {

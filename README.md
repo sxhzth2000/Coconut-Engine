@@ -5,14 +5,21 @@
 ## 功能
 
 - **延迟渲染**：单 render pass 三 subpass（G-Buffer → 延迟光照 → 前向透明），支持 PBR 材质
+- **级联方向光阴影（CSM）**：4 级级联打包进 4096² D32 图集（2×2 tile，每级 2048²），
+  按视图空间深度做 practical split、级联交界混合；硬件比较采样（`sampler2DShadow`）+ 5×5 固定核 PCF
 - **IBL 环境光照**：EXR/HDR 环境贴图（OpenEXR 解码），间接漫反射 + 镜面反射，equirect 采样
 - **ECS 场景**：实体只有 Name / Transform / StaticMesh 三个组件；StaticMesh 内嵌
   多个 SubMesh，每个 SubMesh 有自己的局部变换与材质（PBR 参数 + 贴图）
 - **运行时场景编辑**：ImGui 停靠界面（布局持久化到 `imgui.ini`），组件检查器中
   展开 StaticMesh 的 SubMeshes 列表，逐个编辑变换与材质
 - **可换纹理**：每个 SubMesh 独立指定 5 个 PBR 贴图槽位（base color / MR / normal / occlusion / emissive）
+- **纹理采样**：上传时生成完整 mip 链（sRGB 贴图在线性空间下采样），线性采样器开启各向异性过滤，地板等掠射面不再出现摩尔纹走样
+- **窗口**：默认以桌面分辨率无边框全屏启动（`WindowCreateInfo::is_fullscreen = false` 可切回 1280×720 窗口）
 - **文件拖放 & 浏览**：拖文件进窗口自动按类型分流（模型 / EXR / 场景 / 贴图）；各处路径输入框带 `...` 按钮调用系统文件对话框
 - **场景持久化**：`.cscene`（JSON）存组件与几何来源配方，`.casset`（二进制）存网格/贴图，保存/加载/重启恢复
+- **内置示例场景**：`assert/scene.cscene`（夕阳雕塑广场）——大理石胸像与石座、木桌与发光提灯、
+  多组盆栽/蕨类/苔藓石块、环绕胸像的 Lua 光球，以及带骨骼动画的角色 Fox / Monster；
+  第三方资源均为 Poly Haven（CC0）/ Khronos（CC0 / CC-BY），来源与许可记录在各资源目录的 `CREDITS.txt`
 - **资源系统**：glTF/glb 导入、运行时缓存、内置图元（Cube/Sphere/Plane/Cylinder/Capsule）
 - **反射系统**：基于 libclang 的代码生成，组件字段自动映射到 ImGui 控件与 JSON 序列化
 - **动态模型加载**：运行时追加外部 glTF 模型，自动上传贴图、创建材质
@@ -199,7 +206,12 @@ CoconutEngine/
 ├── README.md
 ├── engine/
 │   ├── 3rdparty/               # imgui-docking / ImGuizmo / entt / json / Jolt / lua / VMA (源码)
-│   ├── assert/                 # glTF 模型 / 贴图 / .casset / .cscene
+│   ├── assert/                 # glTF 模型 / 贴图 / CREDITS.txt
+│   │   ├── scene.cscene        # 默认示例场景 (仅目标不存在时复制到 exe 目录)
+│   │   ├── characters/         # Monster / Fox / CesiumMan (glb)
+│   │   ├── models/             # Poly Haven 道具 (potted_plant / marble_bust / Lantern / ...)
+│   │   ├── textures/           # 地面/通用贴图
+│   │   └── scripts/            # Lua 示例脚本 (spin / bob / orbit / orbit_bust)
 │   ├── shaders/                # GLSL 源码 + 编译后的 SPIR-V
 │   └── src/
 │       ├── CMakeLists.txt
@@ -256,6 +268,9 @@ cmake --build cmake-build-debug-visual-studio
 ```
 
 资源（assert/、shaders/）会在构建时自动复制到构建目录，运行时用相对路径访问。
+构建目录里已有的 `assert/scene.cscene` 不会被覆盖（它属于运行时存档）；只有目标不存在时
+才把 `engine/assert/scene.cscene` 作为初始默认场景复制过去。想恢复默认场景时，删除构建目录
+`assert/scene.cscene` 再构建，或在 UI 的 Scene file 里手动 Load `engine/assert/scene.cscene`。
 
 ### 反射代码生成（可选）
 
