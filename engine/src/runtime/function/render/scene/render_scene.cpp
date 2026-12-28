@@ -6,11 +6,14 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "runtime/core/base/macro.h"
+#include "runtime/function/render/common/render_common.h"
 
 namespace Coconut {
 
@@ -323,10 +326,89 @@ namespace Coconut {
             }
         }
 
-        std::sort(opaque_draw_calls.begin(), opaque_draw_calls.end(),
-                  [](const RenderDrawCall& a, const RenderDrawCall& b) {
-                      return a.sort_order < b.sort_order;
-                  });
+        // 不透明排序: 按可合并键 (索引段 + 材质 + 蒙皮) 聚类, 让相同网格+材质的实例
+        // 相邻, 供 groupOpaqueDrawCalls 合并成一次 instanced draw。
+        //   - 组间顺序 = 该键首次出现的 sort_order (尽量保留原显式顺序);
+        //   - 组内按 sort_order 排, 同 order 保持收集顺序。
+        // 不透明写 G-Buffer 不混合, 重排不影响画面结果。
+        using BatchKey = std::tuple<uint32_t, uint32_t, int32_t, int32_t>;
+        auto batch_key = [](const RenderDrawCall& dc) -> BatchKey {
+            return {dc.index_start, dc.index_count, dc.material_index, dc.skin_index};
+        };
+
+        std::map<BatchKey, uint32_t> key_first_order;
+        for (const RenderDrawCall& dc : opaque_draw_calls) {
+            const BatchKey key = batch_key(dc);
+            auto it = key_first_order.find(key);
+            if (it == key_first_order.end()) {
+                key_first_order.emplace(key, dc.sort_order);
+            } else {
+                it->second = std::min(it->second, dc.sort_order);
+            }
+        }
+
+        std::stable_sort(opaque_draw_calls.begin(), opaque_draw_calls.end(),
+                         [&key_first_order, &batch_key](const RenderDrawCall& a,
+                                                        const RenderDrawCall& b) {
+                             const BatchKey ka = batch_key(a);
+                             const BatchKey kb = batch_key(b);
+                             if (ka != kb) {
+                                 const uint32_t oa = key_first_order.find(ka)->second;
+                                 const uint32_t ob = key_first_order.find(kb)->second;
+                                 if (oa != ob) {
+                                     return oa < ob;
+                                 }
+                                 return ka < kb;
+                             }
+                             return a.sort_order < b.sort_order;
+                         });
+    }
+
+
+    uint32_t groupOpaqueDrawCalls(std::vector<RenderDrawCall>& draw_calls) {
+        uint32_t group_count = 0;
+        size_t   i           = 0;
+        while (i < draw_calls.size()) {
+            RenderDrawCall& head = draw_calls[i];
+            head.instance_count  = 1;
+            head.instance_offset = 0;
+
+            size_t j = i + 1;
+            // 组包围盒 = 组内有效实例包围盒的并集; 只要有一个实例没有有效包围盒,
+            // 组头保持无效 (阴影裁剪保守不裁), 避免漏掉无包围盒的实例。
+            bool      all_valid  = head.world_bounds.valid;
+            glm::vec3 bounds_min = head.world_bounds.min;
+            glm::vec3 bounds_max = head.world_bounds.max;
+
+            // 相邻 + 同键 + 未超单次实例上限 才并入当前组
+            while (head.index_count > 0 && j < draw_calls.size() &&
+                   head.instance_count < k_mesh_per_drawcall_max_instance_count &&
+                   draw_calls[j].instance_count == 1 &&
+                   sameDrawBatchKey(head, draw_calls[j])) {
+                RenderDrawCall& member = draw_calls[j];
+                member.instance_count  = 0;  // 被吸收: 只占 slot 不单独绘制
+                member.instance_offset = head.instance_count;
+                ++head.instance_count;
+
+                if (!member.world_bounds.valid) {
+                    all_valid = false;
+                } else if (all_valid) {
+                    bounds_min = glm::min(bounds_min, member.world_bounds.min);
+                    bounds_max = glm::max(bounds_max, member.world_bounds.max);
+                }
+                ++j;
+            }
+
+            head.world_bounds.valid = all_valid;
+            if (all_valid) {
+                head.world_bounds.min = bounds_min;
+                head.world_bounds.max = bounds_max;
+            }
+
+            ++group_count;
+            i = j;
+        }
+        return group_count;
     }
 
 }  // namespace Coconut

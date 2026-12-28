@@ -15,6 +15,9 @@ struct VulkanMeshInstance
 {
     mat4 model_matrix;
     mat4 bone_matrices[m_max_bones_per_draw];
+    // 填充到 4352B, 与 C++ k_per_draw_stride / MeshPerdrawcallStorageBufferObject 一致:
+    // 一次 instanced draw 内用 gl_InstanceIndex 索引组内第 N 个实例
+    mat4 reserved[3];
 };
 
 layout(set = 0, binding = 1, std430) readonly buffer PerDrawcallBuffer

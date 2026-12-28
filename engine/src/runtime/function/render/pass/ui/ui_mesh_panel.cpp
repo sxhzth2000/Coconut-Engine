@@ -409,6 +409,9 @@ namespace Coconut {
                             ImGui::SameLine();
                             if (ImGui::Button("Load") && pbr.material_index >= 0 &&
                                 m_render_resource != nullptr) {
+                                // 材质被同模型的多个实例共享时, 先分离出独占副本再换贴图
+                                pbr.material_index =
+                                    m_render_resource->detachMaterialIfShared(pbr.material_index);
                                 m_render_resource->setMaterialTexture(pbr.material_index,
                                                                       slot.slot, *slot.path);
                             }

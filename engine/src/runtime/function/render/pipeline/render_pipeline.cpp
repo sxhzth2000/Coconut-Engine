@@ -501,6 +501,11 @@ namespace Coconut {
         // 为不透明 draw call 计算保守世界空间包围盒 (阴影 pass 按级联光空间盒裁剪投射物)
         resource->updateDrawCallWorldBounds(global_resource._opaque_draw_calls);
 
+        // 相邻的同网格+同材质实例合并为一次 instanced draw (必须在包围盒计算之后:
+        // 组头 world_bounds 要并集组内所有实例的包围盒, 阴影裁剪据此按整组判断)
+        const uint32_t opaque_batch_count =
+            groupOpaqueDrawCalls(global_resource._opaque_draw_calls);
+
         // 透明: 远的先画
         std::sort(global_resource._transparent_draw_calls.begin(),
                   global_resource._transparent_draw_calls.end(),
@@ -541,7 +546,10 @@ namespace Coconut {
             append_draw(draw_call);
         }
 
-        global_resource._draw_call_count = static_cast<uint32_t>(draw_matrices.size());
+        // 实际提交的 draw call 数 = 不透明实例组数 + 透明实例数 (UI 统计用);
+        // 实例 slot 数仍是 draw_matrices.size() (含被组吸收的占位项)
+        global_resource._draw_call_count =
+            opaque_batch_count + static_cast<uint32_t>(global_resource._transparent_draw_calls.size());
         global_resource._transparent_draw_call_count =
             static_cast<uint32_t>(global_resource._transparent_draw_calls.size());
 
@@ -552,7 +560,17 @@ namespace Coconut {
         const uint32_t material_count =
             static_cast<uint32_t>(global_resource._materials.size());
 
-        if (material_count != m_last_material_count) {
+        // 材质新增 (追加/COW 克隆) 或某个材质的 descriptor 被置空 (换贴图) 时重建
+        bool need_material_refresh = (material_count != m_last_material_count);
+        if (!need_material_refresh) {
+            for (const auto& material : global_resource._materials) {
+                if (!material._descriptor_set) {
+                    need_material_refresh = true;
+                    break;
+                }
+            }
+        }
+        if (need_material_refresh) {
             if (m_main_camera_pass) {
                 static_cast<MainCameraPass*>(m_main_camera_pass.get())
                     ->refreshMaterialDescriptors();

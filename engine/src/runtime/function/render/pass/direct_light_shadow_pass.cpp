@@ -430,7 +430,7 @@ namespace Coconut {
         vk::DescriptorBufferInfo per_draw_info{};
         per_draw_info.buffer = storage_buffer._buffer;
         per_draw_info.offset = 0;
-        per_draw_info.range  = sizeof(MeshPerdrawcallStorageBufferObject);
+        per_draw_info.range  = k_per_draw_group_range;
 
         vk::WriteDescriptorSet write{};
         write.dstSet          = m_descriptor_set;
@@ -522,10 +522,10 @@ namespace Coconut {
 
             for (uint32_t i = 0; i < draws.size(); ++i) {
                 const auto& dc = draws[i];
-                if (dc.index_count == 0) continue;
+                if (dc.index_count == 0 || dc.instance_count == 0) continue;
                 if (i >= k_max_draw_calls) break;
 
-                // 剔除阴影体积与当前级联接收切片不相交的投射物
+                // 剔除阴影体积与当前级联接收切片不相交的投射物 (按实例组包围盒整体判断)
                 if (m_has_slice_corners &&
                     !boundsCastIntoSlice(dc.world_bounds, light_space_matrix, slice_volume)) {
                     continue;
@@ -536,7 +536,7 @@ namespace Coconut {
 
                 m_rhi->cmdBindDescriptorSets(cmd, vk::PipelineBindPoint::eGraphics, m_pipeline_layout,
                                              0, 1, m_descriptor_set, dynamic_offsets);
-                m_rhi->cmdDrewIndexed(cmd, dc.index_count, 1, dc.index_start, 0, 0);
+                m_rhi->cmdDrewIndexed(cmd, dc.index_count, dc.instance_count, dc.index_start, 0, 0);
             }
         }
 

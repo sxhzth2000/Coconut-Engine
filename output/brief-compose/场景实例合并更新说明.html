@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>场景实例分组显示更新说明</title>
+<style>
+  @page { margin: 1.8cm 2.0cm; }
+  h1 { font-family: "SimHei", "黑体", sans-serif; font-size: 20pt; color: #0f2b46; margin: 0 0 4pt 0; text-align: center; }
+  h2 { font-family: "SimHei", "黑体", sans-serif; font-size: 14pt; color: #0f2b46; margin: 12pt 0 4pt 0; border-left: 4pt solid #2f6fb3; padding-left: 6pt; }
+  h3 { font-family: "SimHei", "黑体", sans-serif; font-size: 12pt; color: #24476b; margin: 8pt 0 3pt 0; }
+  p { font-family: "SimSun", "宋体", serif; font-size: 12pt; color: #1a1a1a; margin: 0 0 5pt 0; line-height: 1.55; }
+  p.meta { font-size: 10pt; color: #55606b; text-align: center; margin: 0 0 10pt 0; }
+  p.note { font-size: 10pt; color: #55606b; line-height: 1.45; }
+  li { font-family: "SimSun", "宋体", serif; font-size: 12pt; color: #1a1a1a; line-height: 1.5; margin-bottom: 3pt; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 8pt 0; }
+  th { font-family: "SimHei", "黑体", sans-serif; font-size: 10.5pt; background: #eaf1f8; color: #0f2b46; border: 0.75pt solid #a9bfd6; padding: 4pt 6pt; text-align: center; }
+  td { font-family: "SimSun", "宋体", serif; font-size: 10.5pt; color: #1a1a1a; border: 0.75pt solid #a9bfd6; padding: 4pt 6pt; text-align: center; vertical-align: middle; }
+  td.left { text-align: left; }
+  td.code { font-family: "Consolas", "Courier New", monospace; font-size: 9.5pt; text-align: left; color: #0f2b46; }
+  .kw { font-family: "Consolas", "Courier New", monospace; font-size: 10.5pt; color: #0f2b46; background: #f3f5f7; }
+  .good { color: #1a7f37; font-weight: bold; }
+  .warn { color: #a15c00; font-weight: bold; }
+  table.box td { text-align: left; background: #f7fafd; line-height: 1.5; }
+  pre { font-family: "Consolas", "Courier New", monospace; font-size: 9.5pt; color: #1f2933; background: #f3f5f7; border: 0.75pt solid #cfd8e3; padding: 6pt 8pt; margin: 4pt 0 8pt 0; line-height: 1.4; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+
+<h1>场景实例分组显示更新说明</h1>
+<p class="meta">CoconutEngine · 编辑器 / UI 层 · 2026-12-29 修订 · 本轮净增 1 个文件、+106 行 · Debug 构建验证</p>
+
+<h2>一、背景与修订原因</h2>
+<p>上一版《场景实例合并更新说明》把同模型副本吸收为选中实体名下的一组实例数据并销毁原实体，使 UI 列表与 <span class="kw">.cscene</span> 只剩一个条目。该方案虽然压缩了条目数，但<b>每个副本各自的 TransformComponent 随之消失，无法再逐个修改位置、旋转、缩放矩阵</b>，与编辑需求冲突，本次全部回退。</p>
+<p>修订后的目标是把同模型副本<b>放到原来那个条目的下面</b>：实体列表按模型分组，原条目当组头，其余副本缩进挂在它下面；这只是显示层分组，实体与存档结构完全不变，点开任意子项仍可编辑它自己的矩阵。</p>
+
+<table class="box">
+  <tr>
+    <td><b>三层关系</b><br>渲染层（上一轮，不变）：N 次小提交 → 1 次 <span class="kw">drawIndexed(indexCount, instanceCount)</span>；<br>显示层（本次修订）：N 个平铺条目 → 1 个组头 + N−1 个缩进子项；<br>数据 / 存档层（不变）：仍是 N 个独立实体，各自保存 TRS，矩阵可编辑。</td>
+  </tr>
+</table>
+
+<h2>二、核心改动（仅 ui_scene_panel.cpp）</h2>
+
+<h3>1. 分组收集</h3>
+<p>以 <span class="kw">"model:" + source_path</span> 作为组键（仅 <span class="kw">GeometrySource::Model</span> 且路径非空时分组），图元与相机 / 灯光等场景级实体各自独立成组。收集时仍先执行原有的名称过滤与「Transparent only」过滤，分组只对通过过滤的实体生效；用 <span class="kw">unordered_map&lt;string, size_t&gt;</span> 记录组键首次出现的位置，保持原有列表顺序。</p>
+
+<h3>2. 组头固定为「原来的」实体</h3>
+<p>组内全部实体按 <span class="kw">SceneOrderComponent.order</span>（无该组件时退回 entity id）稳定排序，最小者作为组头，其余作为 children。这样即使 registry 迭代顺序不按创建顺序，最早创建、名字最短的那个原实体仍是组头，副本才挂在它下面。</p>
+
+<h3>3. 树形绘制与交互</h3>
+<ul>
+  <li><span class="kw">TreeNodeEx(AllowOverlap | DefaultOpen)</span> 只画折叠箭头，配合 <span class="kw">SameLine()</span> 叠一个 <span class="kw">Selectable</span>：点名字选中实体，点箭头折叠 / 展开该组。</li>
+  <li>组头标签前缀 <span class="kw">[N]</span> 显示组内实体数；子项用 <span class="kw">Indent(GetTreeNodeToLabelSpacing())</span> 缩进，视觉上挂在组头下方。</li>
+  <li>悬停 tooltip：组头说明「这些实体在渲染上属于同一个 instanced 组」，子项显示完整名字并提示可编辑自身 TransformComponent（弥补 200px 列表里长名字被截断）。</li>
+  <li>右侧组件面板逻辑不变：选中任意子项即走 <span class="kw">buildEntityComponents(entity)</span>，<span class="kw">TransformComponent</span> 由反射驱动生成可编辑控件。</li>
+</ul>
+
+<h2>三、回退内容</h2>
+<p>上一版销毁式合并在 6 个文件中的增量全部撤销，以下文件回到与《多实例 Draw Call 变更说明》一致的状态：</p>
+<table>
+  <tr>
+    <th style="width:44%;">文件</th>
+    <th style="width:56%;">撤销内容</th>
+  </tr>
+  <tr>
+    <td class="code">static_mesh_component.h</td>
+    <td class="left">删除 MeshInstanceTransform（含 localMatrix）、StaticMeshComponent::instances，以及新增的 glm 头</td>
+  </tr>
+  <tr>
+    <td class="code">render_scene.h / .cpp</td>
+    <td class="left">删除 mergeSameModelEntities 声明与实现、decomposeTrs 辅助、collectDrawCalls 的 1+N 实例展开（恢复为每实体每 submesh 一个 draw call）</td>
+  </tr>
+  <tr>
+    <td class="code">scene_serializer_components.cpp</td>
+    <td class="left">删除 StaticMeshComponent 的 instances 数组读写</td>
+  </tr>
+  <tr>
+    <td class="code">ui_mesh_panel.cpp</td>
+    <td class="left">删除 SubMeshes 面板的实例总数与局部 TRS 只读列表</td>
+  </tr>
+  <tr>
+    <td class="code">ui_scene_panel.cpp</td>
+    <td class="left">删除工具栏 Merge Instances 按钮（替换为本次的分组显示逻辑）</td>
+  </tr>
+</table>
+<p class="note">保留不动：上一轮 instanced 合批的 17 个文件，含聚类排序、groupOpaqueDrawCalls、共享几何模板、材质 COW、shader 与 pass 适配。因此渲染提交数与合批行为不因本次修订改变。</p>
+
+<h2>四、场景数据恢复</h2>
+<p>上一轮验证在运行目录留下了一份「合并后」存档：17 个实体、唯一一个 Barrel 带 7 个 <span class="kw">instances</span>。序列化回退后该字段会被忽略，7 个副本将从画面消失，因此按合并时的逆变换把它们还原为独立实体：</p>
+<pre>world = target.TRS × instance.localMatrix()
+7 个实例 rot = 0、scale ≈ 1，故
+position = target.pos + R_y(0.4) × S(1.25) × instance.pos
+rotation / scale 沿用 target（0, 0.4, 0）/（1.25, 1.25, 1.25）</pre>
+<p>结果：场景恢复为 <b>24 个实体、8 个独立 Barrel</b>（Barrel 与 Barrel_copy 系列），无 instances 字段；相机位置、环境 / IBL 设置保持不变。每个副本在 UI 里都有独立条目与可编辑的 TransformComponent。</p>
+
+<h2>五、验证结果（Debug 构建）</h2>
+<table>
+  <tr>
+    <th style="width:34%;">检查项</th>
+    <th style="width:26%;">结果</th>
+    <th style="width:40%;">说明</th>
+  </tr>
+  <tr>
+    <td class="left">场景加载</td>
+    <td class="good">24 entities</td>
+    <td class="left">日志 loaded 'assert/scene.cscene' (24 entities)，8 个桶全部绘出</td>
+  </tr>
+  <tr>
+    <td class="left">UI 分组形态</td>
+    <td class="good">[8] Barrel</td>
+    <td class="left">组头为原实体，下方缩进 7 个 Barrel_copy 子项，箭头可折叠</td>
+  </tr>
+  <tr>
+    <td class="left">子项矩阵可编辑</td>
+    <td class="good">通过</td>
+    <td class="left">点击 Barrel_copy，右侧显示其独立 TransformComponent（rot 0.400、pos z −2.310、scale 1.250）及 StaticMesh / Visibility 面板</td>
+  </tr>
+  <tr>
+    <td class="left">draw calls</td>
+    <td>27（不变）</td>
+    <td class="left">8 个副本仍由上一轮合批为 1 组；本次只改显示层</td>
+  </tr>
+  <tr>
+    <td class="left">Vulkan validation</td>
+    <td class="good">0 报错</td>
+    <td class="left">构建、运行、点击交互均无报错；临时脚本与截图已清理</td>
+  </tr>
+</table>
+
+<h2>六、限制与后续</h2>
+<ul>
+  <li><b>纯显示层分组</b>：不改 <span class="kw">.cscene</span> 结构，存档仍是多个独立实体、各自 TRS 可编辑——这正是本次修订的目的。</li>
+  <li><b>分组键只看 source_path</b>：同模型但材质经 COW 分离的实体仍显示在同一组，仅影响归类观感；渲染合批键含 <span class="kw">material_index</span>，不会误合并。</li>
+  <li><b>名称过长</b>：200px 列表中长名字被截断，靠 tooltip 显示全名；后续可加分组开关、折叠状态持久化，或按材质细分分组。</li>
+  <li><b>渲染侧限制沿用上一轮</b>：单组 instanced draw 上限 64、阴影按组包围盒裁剪（分散摆放时可能多画），需要更细粒度时再走实例级裁剪 / indirect。</li>
+</ul>
+
+</body>
+</html>

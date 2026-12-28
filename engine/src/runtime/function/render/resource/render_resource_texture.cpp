@@ -659,6 +659,9 @@ namespace Coconut {
                     // 同样跳过, 否则会被当作文件路径 loadTextureToPool("gltf")
                     // 报 "can't fopen"。
                     if (!path->empty() && *path != "gltf") {
+                        // 按 submesh 单独设置贴图前先脱离共享材质, 避免改到同模型的其它实例
+                        pbr.material_index =
+                            detachMaterialIfShared(pbr.material_index);
                         setMaterialTexture(pbr.material_index, slot, *path);
                     }
                 }

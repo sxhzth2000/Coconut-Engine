@@ -7,6 +7,8 @@
 
 #include <cstdio>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <imgui.h>
 
@@ -68,20 +70,79 @@ namespace Coconut {
         const std::string filter_lower = ui_detail::toLower(m_entity_filter);
 
         // ---------------- 实体列表 ----------------
+        // 同模型 (同 source_path) 的实体归为一组: 组头是列表里最先出现的那个实体
+        // ("原来的"), 其余缩进挂在它下面。只是显示层分组, 每个实体仍然独立存在,
+        // 各自保留 TransformComponent, 选中任意子项都能单独编辑矩阵。
+        // 渲染层由 groupOpaqueDrawCalls 按同网格+同材质合并成 instanced draw, 与显示无关。
         ImGui::BeginChild("entity_list", ImVec2(200.0f, 0.0f), true);
 
-        // 显示所有具名实体 (含相机/灯光等场景级实体)
+        auto group_key_of = [&](entt::entity entity) -> std::string {
+            const auto* sm = registry.try_get<StaticMeshComponent>(entity);
+            if (sm && sm->source == GeometrySource::Model && !sm->source_path.empty()) {
+                return "model:" + sm->source_path;
+            }
+            return {};  // 图元 / 场景级实体不分组
+        };
+
+        struct EntityGroup {
+            entt::entity              head{entt::null};
+            std::vector<entt::entity> children;
+        };
+        std::vector<EntityGroup>             groups;
+        std::unordered_map<std::string, size_t> group_index;
+
         for (auto [entity, name] : registry.view<NameComponent>().each()) {
             // 透明过滤: 只保留带网格的透明实体
             if (m_filter_transparent_only &&
                 !registry.all_of<TransparentTag, StaticMeshComponent>(entity)) {
                 continue;
             }
-
             if (!ui_detail::containsIgnoreCase(name.name, filter_lower)) {
                 continue;
             }
 
+            const std::string key = group_key_of(entity);
+            if (key.empty()) {
+                EntityGroup group;
+                group.head = entity;
+                groups.push_back(std::move(group));
+                continue;
+            }
+            auto it = group_index.find(key);
+            if (it == group_index.end()) {
+                group_index.emplace(key, groups.size());
+                EntityGroup group;
+                group.head = entity;
+                groups.push_back(std::move(group));
+            } else {
+                groups[it->second].children.push_back(entity);
+            }
+        }
+
+        // 组内按显式绘制顺序 (SceneOrderComponent) 排序, 让最早创建的那个实体
+        // (通常是"原来的"那个) 当组头, 其余副本才挂在它下面。
+        auto order_of = [&](entt::entity entity) -> uint32_t {
+            const auto* order = registry.try_get<SceneOrderComponent>(entity);
+            return order ? order->order : static_cast<uint32_t>(entity);
+        };
+        for (EntityGroup& group : groups) {
+            if (group.children.empty()) {
+                continue;
+            }
+            std::vector<entt::entity> all;
+            all.reserve(group.children.size() + 1);
+            all.push_back(group.head);
+            all.insert(all.end(), group.children.begin(), group.children.end());
+            std::stable_sort(all.begin(), all.end(), [&](entt::entity a, entt::entity b) {
+                return order_of(a) < order_of(b);
+            });
+            group.head = all.front();
+            group.children.assign(all.begin() + 1, all.end());
+        }
+
+        auto draw_entity_row = [&](entt::entity entity, const char* prefix,
+                                   const char* suffix, const char* tooltip) {
+            const auto& name = registry.get<NameComponent>(entity);
             const bool is_transparent = registry.all_of<TransparentTag>(entity);
             const bool selected = (m_selected_entity == entity);
 
@@ -90,16 +151,53 @@ namespace Coconut {
             }
 
             char label[160];
-            std::snprintf(label, sizeof(label), "%s%s", name.name.c_str(),
-                          is_transparent ? "  [T]" : "");
+            std::snprintf(label, sizeof(label), "%s%s%s%s", prefix, name.name.c_str(),
+                          is_transparent ? "  [T]" : "", suffix);
 
             if (ImGui::Selectable(label, selected)) {
                 selectEntity(entity);
+            }
+            if (tooltip && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", tooltip);
             }
 
             if (is_transparent) {
                 ImGui::PopStyleColor();
             }
+        };
+
+        for (const EntityGroup& group : groups) {
+            if (group.children.empty()) {
+                draw_entity_row(group.head, "", "", nullptr);
+                continue;
+            }
+
+            ImGui::PushID(static_cast<int>(static_cast<uint32_t>(group.head)));
+            // 只画折叠箭头, 组头名称仍是可点的 Selectable (点名字选中, 点箭头折叠)
+            const ImGuiTreeNodeFlags node_flags =
+                ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_DefaultOpen;
+            const bool open = ImGui::TreeNodeEx("##instance_group", node_flags, "");
+            ImGui::SameLine();
+
+            char prefix[32];
+            std::snprintf(prefix, sizeof(prefix), "[%zu] ", group.children.size() + 1);
+            draw_entity_row(group.head, prefix, "",
+                            "Same model: these entities are rendered as one instanced group.\n"
+                            "Click any child to edit its own TransformComponent.");
+
+            if (open) {
+                const float indent = ImGui::GetTreeNodeToLabelSpacing();
+                ImGui::Indent(indent);
+                for (entt::entity child : group.children) {
+                    const std::string child_tip =
+                        registry.get<NameComponent>(child).name +
+                        "\nClick to edit its own TransformComponent";
+                    draw_entity_row(child, "", "", child_tip.c_str());
+                }
+                ImGui::Unindent(indent);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
         }
 
         ImGui::EndChild();

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>多实例 Draw Call 变更说明</title>
+<style>
+  @page { margin: 1.8cm 2.0cm; }
+  h1 { font-family: "SimHei", "黑体", sans-serif; font-size: 20pt; color: #0f2b46; margin: 0 0 4pt 0; text-align: center; }
+  h2 { font-family: "SimHei", "黑体", sans-serif; font-size: 14pt; color: #0f2b46; margin: 12pt 0 4pt 0; border-left: 4pt solid #2f6fb3; padding-left: 6pt; }
+  h3 { font-family: "SimHei", "黑体", sans-serif; font-size: 12pt; color: #24476b; margin: 8pt 0 3pt 0; }
+  p { font-family: "SimSun", "宋体", serif; font-size: 12pt; color: #1a1a1a; margin: 0 0 5pt 0; line-height: 1.55; }
+  p.meta { font-size: 10pt; color: #55606b; text-align: center; margin: 0 0 10pt 0; }
+  p.note { font-size: 10pt; color: #55606b; line-height: 1.45; }
+  li { font-family: "SimSun", "宋体", serif; font-size: 12pt; color: #1a1a1a; line-height: 1.5; margin-bottom: 3pt; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 8pt 0; }
+  th { font-family: "SimHei", "黑体", sans-serif; font-size: 10.5pt; background: #eaf1f8; color: #0f2b46; border: 0.75pt solid #a9bfd6; padding: 4pt 6pt; text-align: center; }
+  td { font-family: "SimSun", "宋体", serif; font-size: 10.5pt; color: #1a1a1a; border: 0.75pt solid #a9bfd6; padding: 4pt 6pt; text-align: center; vertical-align: middle; }
+  td.left { text-align: left; }
+  td.code { font-family: "Consolas", "Courier New", monospace; font-size: 9.5pt; text-align: left; color: #0f2b46; }
+  .kw { font-family: "Consolas", "Courier New", monospace; font-size: 10.5pt; color: #0f2b46; background: #f3f5f7; }
+  .good { color: #1a7f37; font-weight: bold; }
+  .warn { color: #a15c00; font-weight: bold; }
+  table.box td { text-align: left; background: #f7fafd; line-height: 1.5; }
+  pre { font-family: "Consolas", "Courier New", monospace; font-size: 9.5pt; color: #1f2933; background: #f3f5f7; border: 0.75pt solid #cfd8e3; padding: 6pt 8pt; margin: 4pt 0 8pt 0; line-height: 1.4; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+
+<h1>多实例 Draw Call 变更说明</h1>
+<p class="meta">CoconutEngine · 渲染管线 / 资源层 · 2026-12-29 · 17 个文件，+335 / −52 行 · Debug 构建验证</p>
+
+<h2>一、背景与目标</h2>
+<p>原实现中，每个 <span class="kw">RenderDrawCall</span> 都以 <span class="kw">drawIndexed(indexCount, 1, indexStart, 0, 0)</span> 单独提交，<span class="kw">PerDrawcallBuffer</span> 声明了长度为 64 的实例数组，却因为描述符 range 只有单个元素、且 <span class="kw">instanceCount</span> 恒为 1 而从未被访问。结果是场景里每多一个同模型副本，就多一次完整 draw call，CPU 提交与 GPU 顶点阶段都线性增长。</p>
+<p>本次改动把这条路径真正接通：<b>相同索引段、相同材质、相同蒙皮属性的不透明实例合并为一次 instanced draw，单组上限 64</b>。合并后 shader 用 <span class="kw">gl_InstanceIndex</span> 在 SSBO 中按实例定位自己的 <span class="kw">model_matrix</span> 与骨骼矩阵，视觉结果与逐实例绘制完全一致。</p>
+
+<h2>二、核心改动</h2>
+
+<h3>1. 每实例数据布局对齐（4352 B stride）</h3>
+<p>多实例按 <span class="kw">gl_InstanceIndex</span> 索引的前提，是 GLSL 侧数组元素步长与 C++ 侧 slot 步长完全相等。原结构体 <span class="kw">VulkanMeshInstance</span> 为 4160 B，而 <span class="kw">k_per_draw_stride</span> 已按 256 B 对齐到 4352 B，中间有 192 B 空洞，直接用下标寻址会错位。</p>
+<p>做法是在 C++ 结构体 <span class="kw">MeshPerdrawcallStorageBufferObject</span> 与 GLSL 结构体 <span class="kw">VulkanMeshInstance</span> 末尾同时补 3 个保留 <span class="kw">mat4</span>（<span class="kw">reserved[3]</span>），把元素大小凑到 4352 B，并用 <span class="kw">static_assert</span> 锁死。同时：</p>
+<ul>
+  <li>binding 1 的描述符 range 由 <span class="kw">sizeof(MeshPerdrawcallStorageBufferObject)</span> 扩为 <span class="kw">k_per_draw_group_range = 4352 × 64</span>（278,528 B），一次绑定可覆盖整组 64 个实例；</li>
+  <li>每帧实例 slot 数由 1024 增加到 <span class="kw">1024 + 63 = 1087</span>（<span class="kw">k_per_draw_slots_per_frame</span>），保证任意组起点的 <span class="kw">dynamic offset + range</span> 都不越过 buffer 末尾；</li>
+  <li>dynamic offset 指向组首 slot，组内第 N 个实例即 <span class="kw">mesh_instances[gl_InstanceIndex]</span>。未分组的单实例 <span class="kw">gl_InstanceIndex</span> 为 0，行为与改前相同。</li>
+</ul>
+<p class="note">显存代价：每帧多 63 个 slot，三帧环形缓冲合计增加约 0.78 MiB（12.75 → 13.53 MiB），相对原预分配量可以忽略。</p>
+
+<h3>2. 不透明列表聚类排序与实例组合并</h3>
+<p>新增合并键：(<span class="kw">index_start</span>, <span class="kw">index_count</span>, <span class="kw">material_index</span>, <span class="kw">skin_index</span>)。不透明队列<b>不再按 <span class="kw">sort_order</span> 直接排序</b>，而是先按合并键聚类：组间顺序取该键首次出现的 <span class="kw">sort_order</span>（尽量保留原有显式顺序），组内仍按 <span class="kw">sort_order</span> 排。不透明物体写 G-Buffer 不混合，重排不影响画面。</p>
+<p><span class="kw">RenderDrawCall</span> 新增两个字段，<span class="kw">groupOpaqueDrawCalls()</span> 在排序之后原地合并：</p>
+<ul>
+  <li><span class="kw">instance_count</span>：组头为组大小（≤ 64），独立实例为 1，被前一组合并吸收的成员为 0；</li>
+  <li><span class="kw">instance_offset</span>：该实例在组内的序号（0 为组头），当前仅用于诊断输出。</li>
+</ul>
+<p>被吸收的成员<b>保留在列表里占一个 slot</b>，这样组头动态偏移起的连续 slot 正好对应组内实例的 model/bone 矩阵数据。组头的 <span class="kw">world_bounds</span> 取组内有效实例包围盒的并集（任一实例无有效包围盒则整组保持无效、阴影裁剪保守不裁），阴影 pass 按整组包围盒做级联切片裁剪。</p>
+
+<h3>3. 渲染 pass 适配</h3>
+<p>G-Buffer 与方向光阴影两个 pass 都跳过 <span class="kw">instance_count == 0</span> 的占位项，提交改为 <span class="kw">drawIndexed(index_count, instance_count, index_start, 0, 0)</span>；slot 下标仍取列表下标（含占位项），以保证组内实例连续。透明队列不合并——它需要由远到近排序混合，保持原逻辑。</p>
+
+<h3>4. 前置改动：同模型实体共享几何与材质 + 写时复制</h3>
+<p>原 <span class="kw">rebuildGeometryFromRecipes</span> 对每个实体都调一次 <span class="kw">appendScene</span>，同模型的两个副本各自拥有独立的 <span class="kw">index_start</span> 和 <span class="kw">material_index</span>，合并键永远不可能相等。因此补了两层：</p>
+<ul>
+  <li><b>共享模板</b>：新增 <span class="kw">m_shared_model_templates</span>（<span class="kw">source_path → AppendedSubMesh 列表</span>，几何重建时清空），同资源的首个实体走 <span class="kw">appendScene</span>，后续实体复用同一段索引与材质索引；</li>
+  <li><b>写时复制（COW）</b>：共享几何意味着编辑器里改一个副本的材质或贴图会连带改到所有副本。为此 <span class="kw">syncMaterials</span> 先统计每个材质的引用数，参数变化的共享材质走 <span class="kw">cloneMaterial</span> 克隆独立 uniform buffer 与 descriptor（贴图 view 共享）；新增 <span class="kw">detachMaterialIfShared</span>，在 UI 的贴图“Load”、拖图替换、贴图槽应用前先分离出独占副本。</li>
+  <li><b>顺手修复</b>：材质 descriptor 重建条件原来只看“数量变化”，换贴图把 <span class="kw">_descriptor_set</span> 置空后不会重建；现在额外检测“存在空 descriptor”即重建。</li>
+</ul>
+
+<table class="box">
+  <tr>
+    <td><b>一次 instanced draw 的提交方式</b><br><span class="kw">dynamic offset = k_per_draw_offset + frame × k_per_draw_frame_stride + slot_index × k_per_draw_stride</span><br><span class="kw">drawIndexed(dc.index_count, dc.instance_count, dc.index_start, 0, 0)</span><br>shader 侧：<span class="kw">mesh_instances[gl_InstanceIndex].model_matrix</span> / <span class="kw">.bone_matrices[jN]</span>，单组最多 64 个连续 slot。</td>
+  </tr>
+</table>
+
+<h2>三、修改文件清单</h2>
+<table>
+  <tr>
+    <th style="width:44%;">文件</th>
+    <th style="width:56%;">改动内容</th>
+  </tr>
+  <tr>
+    <td class="code">render_common.h</td>
+    <td class="left">结构体补 reserved[3] 与 static_assert；新增 k_per_draw_group_range、k_per_draw_slots_per_frame；修正注释中的 stride 描述</td>
+  </tr>
+  <tr>
+    <td class="code">mesh.vert / direct_light_shadow.vert<br>（及对应 .spv）</td>
+    <td class="left">VulkanMeshInstance 末尾加 reserved[3] 使数组步长 = 4352 B；实例号由 gl_InstanceIndex 提供</td>
+  </tr>
+  <tr>
+    <td class="code">render_scene.h / .cpp</td>
+    <td class="left">RenderDrawCall 新增 instance_count / instance_offset；新增 sameDrawBatchKey、groupOpaqueDrawCalls；不透明列表改为按合并键聚类排序</td>
+  </tr>
+  <tr>
+    <td class="code">render_pipeline.cpp</td>
+    <td class="left">包围盒计算后调用 groupOpaqueDrawCalls；_draw_call_count 改为实际提交数（不透明组数 + 透明个数）；材质 descriptor 刷新条件补充“存在空 descriptor”</td>
+  </tr>
+  <tr>
+    <td class="code">main_camera_pass_draw.cpp<br>main_camera_pass_descriptors.cpp</td>
+    <td class="left">不透明循环跳过占位项、按组提交 instanced draw；binding 1 range 扩为组范围</td>
+  </tr>
+  <tr>
+    <td class="code">direct_light_shadow_pass.cpp</td>
+    <td class="left">同上；阴影裁剪按组头包围盒整体判断；binding 1 range 扩为组范围</td>
+  </tr>
+  <tr>
+    <td class="code">render_resource.h / .cpp<br>render_resource_material.cpp</td>
+    <td class="left">新增 m_shared_model_templates 共享几何模板；新增 materialReferenceCount / cloneMaterial / detachMaterialIfShared；syncMaterials 对共享材质做 COW</td>
+  </tr>
+  <tr>
+    <td class="code">render_resource_texture.cpp<br>ui_mesh_panel.cpp / ui_file_drop.cpp</td>
+    <td class="left">贴图槽应用、UI “Load”按钮、拖图替换前先 detachMaterialIfShared，避免改到同模型其它实例</td>
+  </tr>
+</table>
+
+<h2>四、验证结果</h2>
+<p>Debug 构建通过；用临时场景（在原场景基础上复制实体）运行引擎验证，运行完成后已还原原始 <span class="kw">scene.cscene</span>：</p>
+<table>
+  <tr>
+    <th style="width:30%;">测试场景</th>
+    <th style="width:16%;">实例总数</th>
+    <th style="width:18%;">不透明组数</th>
+    <th style="width:14%;">透明</th>
+    <th style="width:22%;">实际提交数</th>
+  </tr>
+  <tr>
+    <td class="left">原场景（13 个实体）</td>
+    <td>27</td>
+    <td>26</td>
+    <td>1</td>
+    <td>27（与改前一致）</td>
+  </tr>
+  <tr>
+    <td class="left">6 桶 / 3 怪 / 3 植物</td>
+    <td>42</td>
+    <td>26</td>
+    <td>1</td>
+    <td class="good">27（省 15 次提交）</td>
+  </tr>
+  <tr>
+    <td class="left">71 桶（压力测试）</td>
+    <td>97</td>
+    <td>27（桶拆 64 + 7 两组）</td>
+    <td>1</td>
+    <td class="good">28（全部正确绘制）</td>
+  </tr>
+</table>
+<p>重复场景截图中所有副本的位置、旋转、缩放正确，蒙皮怪物三个实例、贴图与阴影正常；71 桶场景全部绘出，无 Vulkan validation 报错。</p>
+
+<h2>五、限制与后续</h2>
+<ul>
+  <li><b>透明物体不合并</b>：前向混合依赖由远到近的距离排序，合并会破坏混合顺序。</li>
+  <li><b>单组上限 64</b>：受 per-draw slot 的 AOS 布局（4352 B/实例）与每帧 1024 个实例 slot 约束；超出 64 的实例会自动拆成新组（71 桶即 64 + 7）。</li>
+  <li><b>材质必须完全一致</b>：编辑器里单独改过材质参数或贴图的副本会经 COW 脱离原组，单独提交，这是预期行为。</li>
+  <li><b>扩展方向</b>：若后续要支撑成百上千实例（草地、树林），这套每实例 4 KB 的 AOS 布局需要改为 SOA（model_matrix 紧凑 64 B/实例，骨骼矩阵独立扁平数组按需分配）。</li>
+</ul>
+
+</body>
+</html>

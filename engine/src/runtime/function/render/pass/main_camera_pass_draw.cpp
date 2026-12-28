@@ -59,6 +59,14 @@ namespace Coconut {
                 LOG_ERROR("draw call exceeds k_max_draw_calls");
                 return;
             }
+            // slot 索引 = 列表下标 (被实例组吸收的项也占 slot, 才能保证组内实例连续)
+            const uint32_t slot_index = draw_index;
+            ++draw_index;
+
+            // instance_count == 0: 已被前面的实例组吸收, 不单独提交
+            if (draw_call.instance_count == 0) {
+                continue;
+            }
 
             const bool has_material =
                 draw_call.material_index >= 0 &&
@@ -67,12 +75,12 @@ namespace Coconut {
 
             if (has_material && draw_call.index_count > 0) {
                 // binding 0: 当前帧的 per-frame 数据
-                // binding 1: 当前帧、当前 draw call 的 model matrix
+                // binding 1: 当前实例组起始 slot (dynamic offset), 组内实例由 gl_InstanceIndex 索引
                 const std::vector<uint32_t> dynamic_offsets = {
                     static_cast<uint32_t>(frame_index * k_per_frame_section_size),
                     static_cast<uint32_t>(k_per_draw_offset +
                                           frame_index * k_per_draw_frame_stride +
-                                          draw_index * k_per_draw_stride)};
+                                          slot_index * k_per_draw_stride)};
 
                 m_rhi->cmdBindDescriptorSets(
                     command_buffer, vk::PipelineBindPoint::eGraphics,
@@ -84,11 +92,9 @@ namespace Coconut {
                     m_render_pipelines[_render_pipeline_type_mesh_gbuffer].layout, 1, 1,
                     materials[draw_call.material_index]._descriptor_set);
 
-                m_rhi->cmdDrewIndexed(command_buffer, draw_call.index_count, 1,
-                                      draw_call.index_start, 0, 0);
+                m_rhi->cmdDrewIndexed(command_buffer, draw_call.index_count,
+                                      draw_call.instance_count, draw_call.index_start, 0, 0);
             }
-
-            ++draw_index;
         }
     }
 

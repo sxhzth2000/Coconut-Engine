@@ -126,11 +126,21 @@ namespace Coconut {
                     continue;
                 }
 
+                // 同资源只 append 一次: 之后同 source_path 的实体共享同一段几何索引
+                // 与同一个材质索引 (材质在编辑时由 syncMaterials / detachMaterialIfShared 做 COW)。
+                // 这样同网格同材质的多个实例 (index_start/index_count/material_index 相同)
+                // 才会被 groupOpaqueDrawCalls 合并成一次 instanced draw。
                 std::vector<AppendedSubMesh> submeshes;
-                if (!appendScene(*scene_data, submeshes)) {
-                    LOG_ERROR("rebuildGeometryFromRecipes: appendScene failed '{}'",
-                              recipe.source_path);
-                    continue;
+                auto template_it = m_shared_model_templates.find(recipe.source_path);
+                if (template_it != m_shared_model_templates.end()) {
+                    submeshes = template_it->second;
+                } else {
+                    if (!appendScene(*scene_data, submeshes)) {
+                        LOG_ERROR("rebuildGeometryFromRecipes: appendScene failed '{}'",
+                                  recipe.source_path);
+                        continue;
+                    }
+                    m_shared_model_templates.emplace(recipe.source_path, submeshes);
                 }
 
                 // 重建 submesh 结构 (保留已编辑的材质/贴图路径, 只更新索引)
@@ -293,6 +303,7 @@ namespace Coconut {
         m_cpu_skins.clear();
         m_cpu_indices.clear();
         m_local_bounds_cache.clear();
+        m_shared_model_templates.clear();
         rebuildMeshBuffers();  // 旧 mesh buffer 进入延迟销毁队列
 
         // ---------------------------------------------------------------

@@ -171,7 +171,7 @@ namespace Coconut {
         vk::DescriptorBufferInfo perdrawcall_buffer_info{};
         perdrawcall_buffer_info.buffer = storage_buffer._buffer;
         perdrawcall_buffer_info.offset = 0;
-        perdrawcall_buffer_info.range  = sizeof(MeshPerdrawcallStorageBufferObject);
+        perdrawcall_buffer_info.range  = k_per_draw_group_range;
 
         std::vector<vk::WriteDescriptorSet> writes;
 

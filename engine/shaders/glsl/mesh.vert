@@ -4,7 +4,8 @@
 // G-Buffer pass vertex shader
 //
 // set = 0, binding = 0 : per frame data (proj/view matrix, camera ...)
-// set = 0, binding = 1 : per draw call data (model matrix + bone matrices, dynamic offset)
+// set = 0, binding = 1 : per instance group data (model matrix + bone matrices, dynamic offset)
+//                       gl_InstanceIndex = 组内实例序号 (single instance 时为 0)
 // -----------------------------------------------------------------------------
 
 layout(location = 0) in vec3 in_position;
@@ -49,6 +50,9 @@ struct VulkanMeshInstance
 {
     mat4 model_matrix;
     mat4 bone_matrices[m_max_bones_per_draw];
+    // 填充到 4352B, 与 C++ k_per_draw_stride / MeshPerdrawcallStorageBufferObject 一致:
+    // 一次 instanced draw 内用 gl_InstanceIndex 索引组内第 N 个实例
+    mat4 reserved[3];
 };
 
 layout(set = 0, binding = 1, std430) readonly buffer PerDrawcallBuffer

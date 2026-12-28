@@ -211,6 +211,11 @@ namespace Coconut {
         // 成功后材质的 _descriptor_set 置空, 下一帧由 refreshMaterialDescriptors 重建。
         bool setMaterialTexture(int32_t material_index, uint32_t slot, const std::string& path);
 
+        // 若 material_index 被多个 submesh 共用 (同模型的多个实例), 克隆一份独占材质
+        // 返回新材质索引; 独占时原样返回 material_index。
+        // 用于按单个 submesh 改贴图前, 避免连带改掉共享该材质的其它实例。
+        int32_t detachMaterialIfShared(int32_t material_index);
+
         // 加载一张图片为 GPU 纹理, 返回其贴图索引 (指向 _textures); 失败返回 -1。
         int32_t loadTextureToPool(const std::string& path, bool is_srgb);
 
@@ -323,6 +328,20 @@ namespace Coconut {
 
         // 把 CPU 镜像整体上传到 GPU (旧缓冲进入延迟销毁队列)
         void rebuildMeshBuffers();
+
+        // 同 source_path 模型实体的共享几何/材质模板 (首次 appendScene 的结果)。
+        // 重复实体复用同一 index 段与同一材质索引, 这样同网格同材质的实例
+        // 才能被 groupOpaqueDrawCalls 合并成一次 instanced draw。
+        // 几何重建 (resetGpuGeometry) 时清空。
+        std::unordered_map<std::string, std::vector<AppendedSubMesh>> m_shared_model_templates;
+
+        // 某个材质索引当前被多少个 submesh 引用 (判断是否需要 COW 分离)
+        uint32_t materialReferenceCount(int32_t material_index) const;
+
+        // 克隆一份新材质 (独立 uniform buffer / descriptor set, 贴图 view 共享)。
+        // uniform_override 非空时用它作为新材质的参数。
+        int32_t cloneMaterial(int32_t src_index,
+                              const PBRMaterialUniformObject* uniform_override);
 
     private:
         RHI* m_rhi{nullptr};

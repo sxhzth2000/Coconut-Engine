@@ -121,6 +121,12 @@ namespace Coconut {
 
                 if (target != nullptr) {
                     target->material.base_color_texture = path;
+                    if (target->material.material_index >= 0 && m_render_resource != nullptr) {
+                        // 材质被同模型的多个实例共享时, 先分离出独占副本再换贴图
+                        target->material.material_index =
+                            m_render_resource->detachMaterialIfShared(
+                                target->material.material_index);
+                    }
                     if (target->material.material_index >= 0 &&
                         m_render_resource->setMaterialTexture(target->material.material_index,
                                                               0, path)) {

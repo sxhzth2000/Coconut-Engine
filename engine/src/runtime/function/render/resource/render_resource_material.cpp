@@ -105,6 +105,64 @@ namespace Coconut {
     }
 
 
+    uint32_t RenderResource::materialReferenceCount(int32_t material_index) const {
+        if (material_index < 0) {
+            return 0;
+        }
+        const auto& registry = m_global_render_resource._render_scene.registry();
+        uint32_t    count    = 0;
+        auto view = registry.view<StaticMeshComponent>();
+        for (auto [entity, static_mesh] : view.each()) {
+            (void)entity;
+            for (const SubMesh& sub : static_mesh.submeshes) {
+                if (sub.material.material_index == material_index) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    }
+
+
+    int32_t RenderResource::cloneMaterial(int32_t src_index,
+                                          const PBRMaterialUniformObject* uniform_override) {
+        auto& materials = m_global_render_resource._materials;
+        if (!m_rhi || src_index < 0 || src_index >= static_cast<int32_t>(materials.size())) {
+            return src_index;
+        }
+
+        // 拷贝源材质的贴图 view / sampler, 但 uniform buffer 与 descriptor set 必须独立:
+        // 之后只修改这份副本, 共享原材质的其它实例不受影响。
+        MaterialRenderResource clone = materials[static_cast<size_t>(src_index)];
+        clone._uniform_buffer            = nullptr;
+        clone._uniform_buffer_allocation = nullptr;
+        clone._descriptor_set            = nullptr;
+        if (uniform_override) {
+            clone._uniform_data = *uniform_override;
+        }
+
+        m_rhi->createBufferVMA(sizeof(PBRMaterialUniformObject),
+                               vk::BufferUsageFlagBits::eUniformBuffer,
+                               VMA_MEMORY_USAGE_CPU_TO_GPU,
+                               clone._uniform_buffer, clone._uniform_buffer_allocation);
+        m_rhi->mapBufferMemory(clone._uniform_buffer_allocation, &clone._uniform_data,
+                               sizeof(PBRMaterialUniformObject));
+
+        materials.push_back(clone);
+        const int32_t new_index = static_cast<int32_t>(materials.size()) - 1;
+        LOG_INFO("cloneMaterial: {} -> {} (shared material detached)", src_index, new_index);
+        return new_index;
+    }
+
+
+    int32_t RenderResource::detachMaterialIfShared(int32_t material_index) {
+        if (material_index < 0 || materialReferenceCount(material_index) <= 1) {
+            return material_index;
+        }
+        return cloneMaterial(material_index, nullptr);
+    }
+
+
     void RenderResource::syncMaterials() {
         if (!m_rhi) {
             return;
@@ -113,6 +171,22 @@ namespace Coconut {
         auto& scene = m_global_render_resource._render_scene;
         auto& materials = m_global_render_resource._materials;
         auto& registry = scene.registry();
+
+        // 材质引用计数: 同模型的多个实例共享同一材质索引 (rebuildGeometryFromRecipes),
+        // 某个 submesh 的编辑不能直接覆盖共享 uniform, 需要先克隆独占 (COW)。
+        std::vector<uint32_t> ref_counts(materials.size(), 0);
+        {
+            auto count_view = registry.view<StaticMeshComponent>();
+            for (auto [entity, static_mesh] : count_view.each()) {
+                (void)entity;
+                for (const SubMesh& sub : static_mesh.submeshes) {
+                    const int32_t index = sub.material.material_index;
+                    if (index >= 0 && index < static_cast<int32_t>(materials.size())) {
+                        ++ref_counts[static_cast<size_t>(index)];
+                    }
+                }
+            }
+        }
 
         // 遍历所有 StaticMeshComponent 的 submesh, 把内嵌材质参数同步到 GPU uniform。
         auto view = registry.view<StaticMeshComponent>();
@@ -125,8 +199,6 @@ namespace Coconut {
                 if (index < 0 || index >= static_cast<int32_t>(materials.size())) {
                     continue;
                 }
-
-                PBRMaterialUniformObject& uniform = materials[index]._uniform_data;
 
                 PBRMaterialUniformObject expected{};
                 expected.base_color_factor  = pbr.base_color_factor;
@@ -149,24 +221,46 @@ namespace Coconut {
                 expected.world_uv_tiling =
                     is_plane_primitive ? glm::vec4(0.5f, 0.0f, 0.0f, 0.0f) : glm::vec4(0.0f);
 
-                bool changed =
-                    expected.base_color_factor  != uniform.base_color_factor ||
-                    expected.emissive_factor    != uniform.emissive_factor ||
-                    expected.metallic_factor    != uniform.metallic_factor ||
-                    expected.roughness_factor   != uniform.roughness_factor ||
-                    expected.normal_scale       != uniform.normal_scale ||
-                    expected.occlusion_strength != uniform.occlusion_strength ||
-                    expected.alpha_mode         != uniform.alpha_mode ||
-                    expected.is_double_sided    != uniform.is_double_sided ||
-                    expected.alpha_cutoff       != uniform.alpha_cutoff ||
-                    expected.has_alpha_texture  != uniform.has_alpha_texture ||
-                    expected.world_uv_tiling    != uniform.world_uv_tiling;
+                const PBRMaterialUniformObject& current =
+                    materials[static_cast<size_t>(index)]._uniform_data;
+                const bool changed =
+                    expected.base_color_factor  != current.base_color_factor ||
+                    expected.emissive_factor    != current.emissive_factor ||
+                    expected.metallic_factor    != current.metallic_factor ||
+                    expected.roughness_factor   != current.roughness_factor ||
+                    expected.normal_scale       != current.normal_scale ||
+                    expected.occlusion_strength != current.occlusion_strength ||
+                    expected.alpha_mode         != current.alpha_mode ||
+                    expected.is_double_sided    != current.is_double_sided ||
+                    expected.alpha_cutoff       != current.alpha_cutoff ||
+                    expected.has_alpha_texture  != current.has_alpha_texture ||
+                    expected.world_uv_tiling    != current.world_uv_tiling;
 
-                if (changed) {
-                    uniform = expected;
-                    m_rhi->mapBufferMemory(materials[index]._uniform_buffer_allocation,
-                                           &uniform, sizeof(PBRMaterialUniformObject));
+                if (!changed) {
+                    continue;
                 }
+
+                const bool shared =
+                    index < static_cast<int32_t>(ref_counts.size()) &&
+                    ref_counts[static_cast<size_t>(index)] > 1;
+                if (shared) {
+                    // 共享材质: 为该 submesh 克隆一份独占材质并写入新参数 (COW)
+                    const int32_t new_index = cloneMaterial(index, &expected);
+                    if (new_index != index) {
+                        --ref_counts[static_cast<size_t>(index)];
+                        if (static_cast<size_t>(new_index) >= ref_counts.size()) {
+                            ref_counts.resize(static_cast<size_t>(new_index) + 1, 0);
+                        }
+                        ref_counts[static_cast<size_t>(new_index)] = 1;
+                        pbr.material_index = new_index;
+                    }
+                    continue;
+                }
+
+                // 独占材质: 就地更新 CPU 镜像与 GPU uniform
+                materials[static_cast<size_t>(index)]._uniform_data = expected;
+                m_rhi->mapBufferMemory(materials[static_cast<size_t>(index)]._uniform_buffer_allocation,
+                                       &expected, sizeof(PBRMaterialUniformObject));
             }
         }
     }

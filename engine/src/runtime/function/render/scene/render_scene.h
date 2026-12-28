@@ -41,7 +41,30 @@ namespace Coconut {
         int32_t      skin_index{-1};
         // 每帧由 RenderResource 填充的保守世界空间 AABB (无效时不裁剪)
         RenderBounds world_bounds{};
+        // 本 draw call 提交的实例数:
+        //   >1  = 实例组组头 (一次 instanced draw 画组内多个实例);
+        //   1   = 独立实例;
+        //   0   = 已被前面的同键实例组合并吸收, 只占 storage buffer slot, 不再单独绘制。
+        uint32_t     instance_count{1};
+        // 实例组内第几个实例 (0 = 组头 / 独立实例)。仅用于诊断输出。
+        uint32_t     instance_offset{0};
     };
+
+    // 两个 draw call 能否合并进同一次 instanced draw:
+    // 必须共用同一段索引 (同一网格) 且绑定同一材质;
+    // 蒙皮与否也纳入键 (虽 shader 只看顶点权重, 但保守起见同键才合并)。
+    inline bool sameDrawBatchKey(const RenderDrawCall& a, const RenderDrawCall& b) {
+        return a.index_start == b.index_start && a.index_count == b.index_count &&
+               a.material_index == b.material_index && a.skin_index == b.skin_index;
+    }
+
+    // 把相邻的同键不透明 draw call 合并为实例组 (原地修改, 调用前需已按可合并键聚类
+    // 并已算好各实例的 world_bounds):
+    //   - 组头 instance_count = 组大小 (<= k_mesh_per_drawcall_max_instance_count),
+    //     成员 instance_count = 0, instance_offset = 组内序号;
+    //   - 组头 world_bounds 扩展为组内所有实例包围盒的并集 (阴影裁剪按整组进行)。
+    // 返回合并后的实际 draw call 数 (组数)。
+    uint32_t groupOpaqueDrawCalls(std::vector<RenderDrawCall>& draw_calls);
 
     class RenderScene {
     public:

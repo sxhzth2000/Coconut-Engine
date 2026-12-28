@@ -19,7 +19,7 @@ namespace Coconut {
     //  被上一帧还在读取的 GPU 覆盖。
     //
     //  [frame * 512, ...)                     : 第 frame 帧的 per-frame 数据
-    //  [k_per_draw_offset + frame*region + i*256) : 第 frame 帧第 i 个 draw call
+    //  [k_per_draw_offset + frame*region + i*k_per_draw_stride) : 第 frame 帧第 i 个 draw 实例 slot
     //
     //  dynamic offset 必须对齐 minStorageBufferOffsetAlignment, 统一使用 256B。
     // -------------------------------------------------------------------------
@@ -37,16 +37,27 @@ namespace Coconut {
     constexpr uint32_t k_max_bones_per_draw = 64;  // 与 mesh.vert / k_max_skeleton_joints 一致
     // per-frame 区域: 容纳 proj/view + 4 级级联矩阵 (256B) + 级联参数, 按 256B 对齐
     constexpr vk::DeviceSize k_per_frame_section_size = 1024;
-    // per-draw slot = model_matrix(64) + bone_matrices(64 * 64) = 4160
-    // 对齐到 minStorageBufferOffsetAlignment (256) -> 4352
+    // per-draw slot = model_matrix(64) + bone_matrices(64 * 64) + reserved(3 * 64) = 4352
+    // 对齐到 minStorageBufferOffsetAlignment (256); reserved 同时让 shader 侧
+    // VulkanMeshInstance 数组元素 stride 与 slot stride 一致 (多实例按 gl_InstanceIndex 寻址)
     constexpr vk::DeviceSize k_per_draw_stride = 4352;
-    constexpr vk::DeviceSize k_per_draw_frame_stride = k_per_draw_stride * k_max_draw_calls;
+
+    // mesh shader 中 per-draw instance 数组长度, 必须与 mesh.vert / direct_light_shadow.vert 一致
+    constexpr uint32_t k_mesh_per_drawcall_max_instance_count = 64;
+
+    // 实例组描述符 range: dynamic offset 指向组起始 slot, 最多覆盖 64 个连续实例 slot
+    constexpr vk::DeviceSize k_per_draw_group_range =
+        k_per_draw_stride * k_mesh_per_drawcall_max_instance_count;
+
+    // 每帧实例 slot 上限仍是 k_max_draw_calls; 末尾多留 (max_instance - 1) 个 slot,
+    // 保证任意组起点的 dynamic offset + group_range 都不越过 buffer
+    constexpr uint32_t k_per_draw_slots_per_frame =
+        k_max_draw_calls + k_mesh_per_drawcall_max_instance_count - 1;
+    constexpr vk::DeviceSize k_per_draw_frame_stride =
+        k_per_draw_stride * k_per_draw_slots_per_frame;
     constexpr vk::DeviceSize k_per_draw_offset = k_per_frame_section_size * k_max_frames_in_flight;
     constexpr vk::DeviceSize k_global_storage_buffer_size =
         k_per_draw_offset + k_per_draw_frame_stride * k_max_frames_in_flight;
-
-    // mesh shader 中 per-draw instance 数组长度, 必须与 mesh.vert 中保持一致
-    constexpr uint32_t k_mesh_per_drawcall_max_instance_count = 64;
 
     // -------------------------------------------------------------------------
     // per-frame storage buffer (set = 0, binding = 0)
@@ -96,13 +107,13 @@ namespace Coconut {
     {
         glm::mat4 model_matrix{1.0f};
         glm::mat4 bone_matrices[k_max_bones_per_draw]{};
+        // 填充到 k_per_draw_stride: shader 侧 VulkanMeshInstance 末尾同样有 3 个保留 mat4,
+        // 使 std430 数组元素 stride == slot stride (多实例 gl_InstanceIndex 寻址)
+        glm::mat4 reserved[3]{};
     };
 
-    static_assert(sizeof(MeshPerdrawcallStorageBufferObject) ==
-                      64 + k_max_bones_per_draw * 64,
+    static_assert(sizeof(MeshPerdrawcallStorageBufferObject) == k_per_draw_stride,
                   "MeshPerdrawcallStorageBufferObject layout must match the GLSL std430 block");
-    static_assert(k_per_draw_stride >= sizeof(MeshPerdrawcallStorageBufferObject),
-                  "per-draw stride is too small");
 
     // -------------------------------------------------------------------------
     // PBR 材质 uniform buffer (set = 1, binding = 0)
