@@ -3,31 +3,14 @@
 //
 
 #include "runtime/function/render/pass/ui_pass.h"
+#include "runtime/function/render/pass/ui/ui_internal.h"
 
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <functional>
-#include <vector>
+#include <string>
 
 #include <imgui.h>
-#include <imgui_internal.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
 
-#include "runtime/core/base/file_dialog.h"
-#include "runtime/core/base/macro.h"
-#include "runtime/core/meta/reflection_imgui.h"
-#include "runtime/editor/scene_serializer.h"
 #include "runtime/function/global/global_context.h"
-#include "runtime/function/physics/physics_system.h"
-#include "runtime/function/render/resource/render_resource.h"
-#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
-#include "runtime/function/render/scene/render_scene.h"
 #include "runtime/resource/asset_manager/asset_manager.h"
-#include "runtime/resource/primitives/primitive_mesh.h"
 
 namespace Coconut {
 
@@ -46,7 +29,7 @@ namespace Coconut {
         ImGui::SetNextWindowPos(ImVec2(432.0f, 552.0f), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(560.0f, 280.0f), ImGuiCond_FirstUseEver);
 
-        if (!ImGui::Begin("Assets")) {
+        if (!ImGui::Begin(ui_window::k_assets)) {
             ImGui::End();
             return;
         }
@@ -121,16 +104,20 @@ namespace Coconut {
 
         ImGui::Separator();
 
-        // 操作按钮
+        // 操作按钮 + 最近一次热重载检查结果
         if (ImGui::Button("Check hot reload")) {
             const auto reloaded = asset_manager->checkHotReload();
             if (reloaded.empty()) {
-                LOG_INFO("ResourceManager: no source file changed");
+                m_asset_status = "No source file changed";
+            } else {
+                m_asset_status = "Reloaded " + std::to_string(reloaded.size()) + " asset(s)";
             }
         }
-
         ImGui::SameLine();
         ImGui::TextDisabled("(source .gltf changed -> reimport + reload)");
+        if (!m_asset_status.empty()) {
+            ImGui::TextDisabled("%s", m_asset_status.c_str());
+        }
 
         ImGui::End();
     }

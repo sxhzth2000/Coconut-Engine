@@ -5,26 +5,18 @@
 #include "runtime/function/render/pass/ui_pass.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <functional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
-#include <imgui_internal.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
 
 #include "runtime/core/base/file_dialog.h"
 #include "runtime/core/base/macro.h"
-#include "runtime/core/meta/reflection_imgui.h"
-#include "runtime/editor/scene_serializer.h"
 #include "runtime/function/global/global_context.h"
-#include "runtime/function/physics/physics_system.h"
 #include "runtime/function/render/resource/render_resource.h"
-#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
 #include "runtime/function/render/scene/render_scene.h"
 #include "runtime/resource/asset_manager/asset_manager.h"
 #include "runtime/resource/primitives/primitive_mesh.h"
@@ -32,9 +24,10 @@
 namespace Coconut {
 
     // -------------------------------------------------------------------------
-    // 添加内置图元实体
+    // 动态加载外部模型 (glTF / glb)
     //
-    // 流程: 生成网格 -> 追加到 GPU 缓冲 -> 创建材质 -> 创建实体
+    // 流程: AssetManager 解析 -> 追加顶点/索引到 GPU (每个 submesh 建材质)
+    //       -> 创建实体 (StaticMeshComponent + 可选 SkeletonComponent)
     // -------------------------------------------------------------------------
     void UIPass::loadModel(const std::string& path) {
         if (!m_render_scene || !m_render_resource) {
@@ -159,9 +152,9 @@ namespace Coconut {
 
         const int created = static_cast<int>(submeshes.size());
 
+        // 选中新加载的实体, 方便直接在 Inspector 中查看/编辑 (例如骨骼面板)
         if (created > 0) {
-            // 选中新加载的实体, 方便直接在 Inspector 中查看/编辑 (例如骨骼面板)
-            m_selected_entity = entity;
+            selectEntity(entity);
         }
         m_scene_status = "Loaded model: " + std::to_string(created) + " submeshes from " + path +
                          (has_skeleton ? skeleton_info : std::string{});
@@ -169,7 +162,13 @@ namespace Coconut {
     }
 
 
-    void UIPass::addPrimitiveEntity(GeometryType type, const RigidBodyComponent* rigid_body) {
+    // -------------------------------------------------------------------------
+    // 添加一个内置图元实体
+    //
+    // 流程: 生成网格 -> 追加到 GPU 缓冲 -> 创建材质 -> 创建实体
+    // -------------------------------------------------------------------------
+    void UIPass::addPrimitiveEntity(GeometryType type, const RigidBodyComponent* rigid_body,
+                                    const glm::vec3* spawn_position) {
         if (!m_render_scene || !m_render_resource) {
             m_scene_status = "Cannot add primitive: resource not bound";
             return;
@@ -271,12 +270,17 @@ namespace Coconut {
 
         m_render_scene->registry().emplace<StaticMeshComponent>(entity, std::move(recipe));
 
-        // 平面默认贴地, 其它图元稍微抬高避免与地面穿插
+        // 初始位置: 平面铺在 y=0 (网面中心下移 0.5), 其它图元抬高 0.5 避免与地面穿插;
+        // 调用方给了 spawn_position 时以它为准 (例如物理演示物体错开摆放)。
         if (auto* transform = m_render_scene->registry().try_get<TransformComponent>(entity)) {
             transform->use_source_matrix = false;
-            transform->position = (type == GeometryType::Plane)
-                                      ? glm::vec3(0.0f, -0.5f, 0.0f)
-                                      : glm::vec3(0.0f, 0.5f, 0.0f);
+            if (spawn_position != nullptr) {
+                transform->position = *spawn_position;
+            } else {
+                transform->position = (type == GeometryType::Plane)
+                                          ? glm::vec3(0.0f, -0.5f, 0.0f)
+                                          : glm::vec3(0.0f, 0.5f, 0.0f);
+            }
         }
 
         // 可选: 同时挂上刚体组件 (由 PhysicsSystem 在下一次 update 创建 Jolt 刚体)
@@ -284,14 +288,20 @@ namespace Coconut {
             m_render_scene->registry().emplace<RigidBodyComponent>(entity, *rigid_body);
         }
 
-        m_selected_entity = entity;
-        m_scene_status    = "Added " + name;
+        selectEntity(entity);
+        m_scene_status = "Added " + name;
     }
 
 
+    // -------------------------------------------------------------------------
+    // SubMesh 列表 (每个 submesh: 局部变换 + 内嵌材质/贴图)
+    // -------------------------------------------------------------------------
     void UIPass::buildSubMeshList(entt::entity entity) {
-        auto& registry = m_render_scene->registry();
+        if (!m_render_scene) {
+            return;
+        }
 
+        auto& registry = m_render_scene->registry();
         auto* sm = registry.try_get<StaticMeshComponent>(entity);
         if (!sm || sm->submeshes.empty()) {
             return;
@@ -363,46 +373,48 @@ namespace Coconut {
                     ImGui::DragFloat("alpha cutoff", &pbr.alpha_cutoff, 0.01f, 0.0f, 1.0f);
                     ImGui::Checkbox("double sided", &pbr.double_sided);
 
-                    // 贴图槽 (每个 submesh 独立)
+                    // 贴图槽 (每个 submesh 独立, slot 编号与 GPU 绑定点一致)
                     ImGui::Separator();
                     ImGui::TextDisabled("Textures");
 
-                    struct SlotRow {
+                    const struct {
                         const char* label;
                         std::string* path;
-                        uint32_t slot;
-                    };
-                    SlotRow rows[5] = {
+                        uint32_t     slot;
+                    } slots[] = {
                         {"base color", &pbr.base_color_texture, 0},
                         {"metallic-roughness", &pbr.metallic_roughness_texture, 1},
                         {"normal", &pbr.normal_texture, 2},
                         {"occlusion", &pbr.occlusion_texture, 3},
                         {"emissive", &pbr.emissive_texture, 4},
                     };
-                    for (uint32_t r = 0; r < 5; ++r) {
-                        SlotRow& row = rows[r];
-                        if (ImGui::TreeNode(row.label)) {
+
+                    for (const auto& slot : slots) {
+                        ImGui::PushID(static_cast<int>(slot.slot));
+                        if (ImGui::TreeNode(slot.label)) {
                             char buf[256];
-                            std::snprintf(buf, sizeof(buf), "%s", row.path->c_str());
-                            if (ImGui::InputText("path", buf, sizeof(buf))) {
-                                *row.path = buf;
+                            std::snprintf(buf, sizeof(buf), "%s", slot.path->c_str());
+                            ImGui::SetNextItemWidth(-130.0f);
+                            if (ImGui::InputText("##path", buf, sizeof(buf))) {
+                                *slot.path = buf;
                             }
                             ImGui::SameLine();
-                            std::string btn_id = "Browse##" + std::to_string(r);
-                            if (ImGui::Button(btn_id.c_str())) {
+                            if (ImGui::Button("Browse")) {
                                 const std::string picked =
                                     openFileDialog("选择贴图", FileFilters::Image(), "png");
                                 if (!picked.empty()) {
-                                    *row.path = toProjectRelative(picked);
+                                    *slot.path = toProjectRelative(picked);
                                 }
                             }
-                            std::string load_id = "Load##" + std::to_string(r);
-                            if (ImGui::Button(load_id.c_str()) && pbr.material_index >= 0) {
+                            ImGui::SameLine();
+                            if (ImGui::Button("Load") && pbr.material_index >= 0 &&
+                                m_render_resource != nullptr) {
                                 m_render_resource->setMaterialTexture(pbr.material_index,
-                                                                      row.slot, *row.path);
+                                                                      slot.slot, *slot.path);
                             }
                             ImGui::TreePop();
                         }
+                        ImGui::PopID();
                     }
 
                     ImGui::TreePop();

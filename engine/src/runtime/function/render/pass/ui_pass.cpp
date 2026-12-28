@@ -4,30 +4,16 @@
 
 #include "runtime/function/render/pass/ui_pass.h"
 
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <functional>
-#include <vector>
 
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
-#include "runtime/core/base/file_dialog.h"
 #include "runtime/core/base/macro.h"
-#include "runtime/core/meta/reflection_imgui.h"
-#include "runtime/editor/scene_serializer.h"
-#include "runtime/function/global/global_context.h"
-#include "runtime/function/physics/physics_system.h"
-#include "runtime/function/render/resource/render_resource.h"
+#include "runtime/function/render/pass/ui/ui_internal.h"
 #include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
-#include "runtime/function/render/scene/render_scene.h"
-#include "runtime/resource/asset_manager/asset_manager.h"
-#include "runtime/resource/primitives/primitive_mesh.h"
 
 namespace Coconut {
 
@@ -327,10 +313,11 @@ namespace Coconut {
     }
 
 
-    void UIPass::setupDefaultLayout() {        // 只在首次运行 (imgui.ini 不存在) 时建立默认布局。
+    void UIPass::setupDefaultLayout() {
+        // 只在首次运行 (imgui.ini 不存在) 时建立默认布局。
         // 之后用户拖动 / 停靠的布局会保存到 imgui.ini, 下次自动恢复。
         ImGuiIO& io = ImGui::GetIO();
-        const bool has_layout = std::filesystem::exists(io.IniFilename ? io.IniFilename : "");
+        const bool has_layout = io.IniFilename != nullptr && std::filesystem::exists(io.IniFilename);
         if (has_layout) {
             return;
         }
@@ -344,16 +331,16 @@ namespace Coconut {
         ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
         ImGui::DockBuilderSetNodeSize(dockspace_id, viewport->Size);
 
-        // 左侧主面板 (统计 / 渲染设置), 右侧实体检查器
-        ImGuiID dock_left  = dockspace_id;
-        ImGuiID dock_right = ImGui::DockBuilderSplitNode(dock_left, ImGuiDir_Right, 0.42f,
-                                                         nullptr, &dock_left);
+        // 左侧主面板 (统计 / 场景 IO / 渲染设置 / 物理), 右侧实体检视器, 左下资源面板
+        ImGuiID dock_left   = dockspace_id;
+        ImGuiID dock_right  = ImGui::DockBuilderSplitNode(dock_left, ImGuiDir_Right, 0.42f,
+                                                          nullptr, &dock_left);
         ImGuiID dock_bottom = ImGui::DockBuilderSplitNode(dock_left, ImGuiDir_Down, 0.30f,
                                                           nullptr, &dock_left);
 
-        ImGui::DockBuilderDockWindow("Coconut Engine", dock_left);
-        ImGui::DockBuilderDockWindow("Scene", dock_right);
-        ImGui::DockBuilderDockWindow("Asset", dock_bottom);
+        ImGui::DockBuilderDockWindow(ui_window::k_main, dock_left);
+        ImGui::DockBuilderDockWindow(ui_window::k_scene, dock_right);
+        ImGui::DockBuilderDockWindow(ui_window::k_assets, dock_bottom);
         ImGui::DockBuilderFinish(dockspace_id);
 
         LOG_INFO("ImGui: default dock layout created (saved to imgui.ini on next frame)");
@@ -361,9 +348,8 @@ namespace Coconut {
 
 
     void UIPass::buildUI(const UIRenderStats& stats, UIRenderSettings& settings) {
-        const ImVec4 accent(0.35f, 0.90f, 0.70f, 1.0f);
-
-        // 处理拖放进窗口的文件 (每帧消费一次, 按扩展名分流)
+        // 处理拖放进窗口的文件 (每帧消费一次, 按扩展名分流)。
+        // 必须最先执行: 加载场景会清空 registry, 不能发生在遍历实体中途。
         handleDroppedFiles();
 
         // docking 分支: 创建覆盖整个 viewport 的 dockspace,
@@ -371,105 +357,13 @@ namespace Coconut {
         // PassthruCentralNode 保持中央区域透明 (露出 3D 场景)。
         ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 
-        // 首次运行建立默认停靠布局; 之后由 imgui.ini 持久化恢复
-        setupDefaultLayout();
-
-        ImGui::SetNextWindowPos(ImVec2(16.0f, 16.0f), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(400.0f, 0.0f), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Coconut Engine");
-
-        // ---- 统计 (默认展开) ----
-        if (ImGui::CollapsingHeader("Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::Text("FPS: %.1f  (%.2f ms)", stats.fps, stats.frame_time_ms);
-            ImGui::Text("Time: %.1f s", stats.total_time);
-            ImGui::Text("Resolution: %u x %u", stats.width, stats.height);
-            ImGui::Text("Draw calls: %u  (deferred %u / forward %u)", stats.draw_calls,
-                        stats.draw_calls - stats.transparent_draw_calls,
-                        stats.transparent_draw_calls);
-            ImGui::Text("Vertices: %u   Triangles: %u", stats.vertex_count, stats.triangle_count);
-            ImGui::Text("ECS entities: %u", stats.entity_count);
+        // 默认停靠布局只在第一次 buildUI 时尝试建立 (内部再判断 imgui.ini 是否存在)
+        if (!m_default_layout_applied) {
+            setupDefaultLayout();
+            m_default_layout_applied = true;
         }
 
-        // ---- Render Settings ----
-        if (ImGui::CollapsingHeader("Render Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::SliderFloat("Sun intensity", &settings.light_intensity, 0.0f, 10.0f, "%.2f");
-            ImGui::DragFloat3("Sun direction", &settings.sun_direction.x, 0.01f, -1.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Ambient intensity", &settings.ambient_intensity, 0.0f, 1.0f, "%.2f");
-
-            // ---- 环境贴图 (IBL) ----
-            ImGui::SeparatorText("Environment Map (IBL)");
-            ImGui::SetNextItemWidth(-180.0f);
-            ImGui::InputText("##env_path", m_env_map_path, IM_ARRAYSIZE(m_env_map_path));
-            ImGui::SameLine();
-            if (ImGui::Button("...##env")) {
-                const std::string picked =
-                    openFileDialog("打开环境贴图", FileFilters::Image(), "exr");
-                if (!picked.empty()) {
-                    std::snprintf(m_env_map_path, sizeof(m_env_map_path), "%s",
-                                  toProjectRelative(picked).c_str());
-                }
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("浏览 HDR / EXR 环境贴图");
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Load Env")) {
-                if (m_render_resource) {
-                    if (m_render_resource->loadEnvironmentMap(m_env_map_path)) {
-                        m_scene_status = std::string("Loaded env map: ") + m_env_map_path;
-                    } else {
-                        m_scene_status = std::string("Failed to load env map: ") + m_env_map_path;
-                    }
-                }
-            }
-
-            // 环境光强度 (直接作用于 shader 的 frame.light_color.w)
-            float env_intensity = m_render_resource
-                                      ? m_render_resource->environmentIntensity()
-                                      : 1.0f;
-            if (ImGui::SliderFloat("Env intensity", &env_intensity, 0.0f, 4.0f, "%.2f")) {
-                if (m_render_resource) {
-                    m_render_resource->setEnvironmentIntensity(env_intensity);
-                }
-            }
-
-            const bool has_env = m_render_resource && m_render_resource->hasEnvironmentMap();
-            ImGui::TextDisabled("  %s", has_env ? "environment map loaded (IBL active)"
-                                                : "no environment map (constant ambient)");
-        }
-
-        // ---- Transparent Material ----
-        if (ImGui::CollapsingHeader("Transparent Material")) {
-            // 目标等效不透明度: 0 = 完全透明, 1 = 完全不透明
-            ImGui::SliderFloat("Glass opacity", &settings.glass_opacity, 0.0f, 1.0f, "%.3f");
-            ImGui::TextDisabled("  transmission %.1f%%   (0 = invisible, 1 = solid)",
-                                (1.0f - settings.glass_opacity) * 100.0f);
-            if (ImGui::Button("Reset glass opacity")) {
-                settings.glass_opacity = 0.11f;
-            }
-        }
-
-        // ---- Physics ----
-        if (ImGui::CollapsingHeader("Physics (Jolt)", ImGuiTreeNodeFlags_DefaultOpen)) {
-            buildPhysicsSection();
-        }
-
-        // ---- Time ----
-        if (ImGui::CollapsingHeader("Time")) {
-            ImGui::SliderFloat("Frame rate limit", &settings.target_frame_rate, 0.0f, 240.0f, "%.0f");
-            ImGui::TextDisabled("  0 = unlimited");
-        }
-
-        // ---- Panels ----
-        if (ImGui::CollapsingHeader("Panels", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::Checkbox("Show scene inspector", &settings.show_scene_inspector);
-            ImGui::Checkbox("Show assets", &settings.show_asset_panel);
-            ImGui::Checkbox("ImGui demo", &settings.show_imgui_demo);
-        }
-
-        ImGui::TextDisabled("G-Buffer: normal | albedo | ARM + D32 depth");
-
-        ImGui::End();
+        buildMainWindow(stats, settings);
 
         if (settings.show_scene_inspector) {
             buildSceneInspector();

@@ -4,30 +4,13 @@
 
 #include "runtime/function/render/pass/ui_pass.h"
 
-#include <algorithm>
-#include <cctype>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <functional>
 #include <vector>
 
 #include <imgui.h>
-#include <imgui_internal.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
 
-#include "runtime/core/base/file_dialog.h"
-#include "runtime/core/base/macro.h"
-#include "runtime/core/meta/reflection_imgui.h"
-#include "runtime/editor/scene_serializer.h"
-#include "runtime/function/global/global_context.h"
-#include "runtime/function/physics/physics_system.h"
-#include "runtime/function/render/resource/render_resource.h"
-#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
 #include "runtime/function/render/scene/render_scene.h"
-#include "runtime/resource/asset_manager/asset_manager.h"
-#include "runtime/resource/primitives/primitive_mesh.h"
 
 namespace Coconut {
 
@@ -126,6 +109,7 @@ namespace Coconut {
         }
         ImGui::Separator();
 
+        // ---- 关节树: 由 parent 关系建树后递归绘制 ----
         const int joint_count = static_cast<int>(skeleton->joints.size());
         std::vector<std::vector<int>> children(static_cast<size_t>(joint_count));
         std::vector<int> roots;
@@ -142,7 +126,6 @@ namespace Coconut {
             SkeletonPoseJoint& joint = skeleton->joints[static_cast<size_t>(index)];
             ImGui::PushID(index);
 
-            // 名字的临时副本: 关节名来自组件, 避免后续修改 realloc 导致引用失效
             const bool default_open = (joint_count <= 24) || joint.parent < 0;
             ImGuiTreeNodeFlags node_flags = ImGuiTreeNodeFlags_OpenOnArrow;
             if (default_open) {

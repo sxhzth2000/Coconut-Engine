@@ -1,14 +1,26 @@
 //
-// UI pass (ImGui overlay)
+// UIPass (ImGui overlay)
 //
 // 使用 ImGui 的 GLFW + Vulkan backend 在最终画面上叠加调试 UI。
 // 该 pass 在 MainCameraPass 之后执行, 负责把 swapchain image 的布局从
 // ColorAttachmentOptimal 转换到 PresentSrcKHR。
 //
+// 面板实现按文件拆分 (pass/ui/):
+//   ui_file_drop.cpp      窗口拖放分流 (模型 / 环境贴图 / 场景 / 图片)
+//   ui_scene_io.cpp       主窗口 "Scene & Model" 区: 场景存取 / 模型加载 / 环境贴图
+//   ui_main_window.cpp    主窗口: 统计 / 渲染设置 / 透明材质 / 物理 / 时间 / 面板开关
+//   ui_scene_panel.cpp    场景检视器: 实体列表 / 工具栏 / 组件编辑
+//   ui_mesh_panel.cpp     模型加载 / 内置图元创建 / SubMesh 材质编辑
+//   ui_physics_panel.cpp  物理控制面板 / 刚体挂载
+//   ui_skeleton_panel.cpp 骨骼树与关节姿态
+//   ui_script_panel.cpp   Lua 脚本组件
+//   ui_asset_panel.cpp    资源系统面板
+//
 
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -94,6 +106,7 @@ namespace Coconut {
         }
 
     private:
+        // ---- pass 生命周期 (ui_pass.cpp) ----
         void setupRenderPass();
 
         void setupFramebuffers();
@@ -102,20 +115,68 @@ namespace Coconut {
 
         void shutdownImGui();
 
+        // 首次运行 (无 imgui.ini) 时建立默认停靠布局;
+        // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。
+        void setupDefaultLayout();
+
+        // ---- 每帧 UI 编排 (ui_pass.cpp) ----
         void buildUI(const UIRenderStats& stats, UIRenderSettings& settings);
 
-        // ECS 组件检视器: 实体列表 + 选中实体的组件属性编辑
+        // 主窗口 "Coconut Engine": 统计 / 场景 IO / 渲染设置 / 透明材质 / 物理 / 时间 / 面板开关
+        void buildMainWindow(const UIRenderStats& stats, UIRenderSettings& settings);
+
+        // ---- 独立面板 ----
+        // 场景检视器 (ui_scene_panel.cpp): 实体列表 + 选中实体的组件编辑
         void buildSceneInspector();
 
-        // 资源系统面板: 缓存状态 / 引用计数 / 加载耗时 / 热重载
+        // 资源系统面板 (ui_asset_panel.cpp): 缓存状态 / 引用计数 / 加载耗时 / 热重载
         void buildAssetPanel();
 
-        // 场景存取栏: 保存/加载 .cscene
-        void buildSceneToolbar();
+        // ---- 场景 / 模型 IO (ui_scene_io.cpp) ----
+        // 主窗口 "Scene & Model" 区: 场景文件 / 模型文件 / 状态提示
+        void buildSceneIoSection();
 
-        // 添加实体菜单 (从已有网格/材质中挑选)
+        // 保存/加载 .cscene; 成功与否都会更新 m_scene_status
+        bool saveSceneToPath(const std::string& path);
+
+        // 加载 .cscene 并同步状态: 请求几何重建、兜底场景实体、恢复环境贴图
+        bool loadSceneFromPath(const std::string& path);
+
+        // 加载环境贴图 (EXR/HDR) 并更新路径与状态提示
+        bool setEnvironmentMap(const std::string& path);
+
+        // 动态加载外部模型 (glTF/glb) 并创建实体 (ui_mesh_panel.cpp)
+        void loadModel(const std::string& path);
+
+        // 添加一个内置图元实体 (立方体/球/...) (ui_mesh_panel.cpp)
+        //   rigid_body     : 非空时同时挂上刚体组件
+        //   spawn_position : 非空时用它作为初始位置, 否则按图元类型取默认位置
+        void addPrimitiveEntity(GeometryType type, const RigidBodyComponent* rigid_body = nullptr,
+                                const glm::vec3* spawn_position = nullptr);
+
+        // ---- 场景检视器内部 (ui_scene_panel.cpp) ----
+        // 切换选中实体: 结束上一个实体可能残留的 Lua 路径编辑状态并触发重载
+        void selectEntity(entt::entity entity);
+
+        // 工具栏: Add 菜单 + Duplicate + Remove
+        void buildEntityToolbar();
+
+        // Add 弹出菜单内容 (子菜单按类别分组)
         void buildAddEntityMenu();
 
+        // 单个实体的组件编辑区
+        void buildEntityComponents(entt::entity entity);
+
+        // StaticMesh 面板内展开显示所有 submesh (每个含变换 + 可编辑材质/贴图) (ui_mesh_panel.cpp)
+        void buildSubMeshList(entt::entity entity);
+
+        // 骨骼组件面板: 关节树 + 局部 TRS 编辑 + 重置绑定姿态 (ui_skeleton_panel.cpp)
+        void buildSkeletonPanel(entt::entity entity);
+
+        // Lua 脚本组件面板: 脚本路径 / 热重载 / 运行状态 / 错误信息 / 移除 (ui_script_panel.cpp)
+        void buildLuaScriptPanel(entt::entity entity);
+
+        // ---- 物理 (ui_physics_panel.cpp) ----
         // 物理控制面板 (重力 / 播放暂停 / 单步 / 演示物体)
         void buildPhysicsSection();
 
@@ -125,29 +186,7 @@ namespace Coconut {
         // 按实体现有 StaticMesh 配方推断并挂上 RigidBodyComponent
         void attachRigidBodyComponent(entt::entity entity);
 
-        // 添加一个内置图元实体 (立方体/球/...)
-        // rigid_body 非空时同时挂上刚体组件
-        void addPrimitiveEntity(GeometryType type, const RigidBodyComponent* rigid_body = nullptr);
-
-        // 动态加载外部模型 (glTF/glb) 并创建实体
-        void loadModel(const std::string& path);
-
-        // 单个实体的组件编辑区
-        void buildEntityComponents(entt::entity entity);
-
-        // StaticMesh 面板内展开显示所有 submesh (每个含变换 + 可编辑材质/贴图)
-        void buildSubMeshList(entt::entity entity);
-
-        // 骨骼组件面板: 关节树 + 局部 TRS 编辑 + 重置绑定姿态
-        void buildSkeletonPanel(entt::entity entity);
-
-        // Lua 脚本组件面板: 脚本路径 / 热重载 / 运行状态 / 错误信息 / 移除
-        void buildLuaScriptPanel(entt::entity entity);
-
-        // 首次运行 (无 imgui.ini) 时建立默认停靠布局;
-        // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。
-        void setupDefaultLayout();
-
+        // ---- 窗口拖放 (ui_file_drop.cpp) ----
         // 处理拖放进窗口的文件 (按扩展名分流: 模型 / 环境贴图 / 场景 / 图片)
         void handleDroppedFiles();
 
@@ -157,13 +196,11 @@ namespace Coconut {
         // 取路径的小写扩展名 (含点, 如 ".gltf")
         std::string toLowerExtension(const std::string& path) const;
 
-        // 用反射渲染一个组件 (按组件类型名查实例)
-        void drawReflectiveComponent(entt::registry& registry, entt::entity entity,
-                                     const char* component_type, bool default_open);
-
     private:
         std::vector<vk::Framebuffer> m_swap_chain_framebuffers;
         bool                         m_imgui_initialized{false};
+        // 默认停靠布局只应用一次 (之后由 imgui.ini 接管)
+        bool                         m_default_layout_applied{false};
 
         RenderScene* m_render_scene{nullptr};
         RenderResource* m_render_resource{nullptr};
@@ -182,6 +219,8 @@ namespace Coconut {
         char m_env_map_path[256]{"assert/grasslands_sunset_1k.exr"};
         // 上一次操作的状态提示
         std::string m_scene_status;
+        // 资源面板: 上一次 "Check hot reload" 的结果
+        std::string m_asset_status;
     };
 
 }  // namespace Coconut

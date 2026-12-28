@@ -224,7 +224,8 @@ CoconutEngine/
 │           │       ├── pipeline/             # render_pipeline(_base) / render_pass(_base)
 │           │       ├── pass/                 # main_camera_pass(_pipeline/_descriptors/_draw/_pipelines)
 │           │       │   │                     # + direct_light_shadow_pass / ui_pass
-│           │       │   └── ui/               # ui_file_drop / asset / scene / mesh / physics / skeleton / script panel
+│           │       │   └── ui/               # ui_internal.h / main_window / scene_io / file_drop
+│           │       │                         # + asset / scene / mesh / physics / skeleton / script panel
 │           │       ├── resource/             # render_resource(_base/_geometry/_texture/_material) + gltf_loader_*
 │           │       └── scene/                # render_scene (ECS 世界)
 │           └── resource/

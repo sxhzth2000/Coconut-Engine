@@ -4,32 +4,60 @@
 
 #include "runtime/function/render/pass/ui_pass.h"
 
-#include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <functional>
-#include <vector>
-
 #include <imgui.h>
-#include <imgui_internal.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
 
-#include "runtime/core/base/file_dialog.h"
 #include "runtime/core/base/macro.h"
-#include "runtime/core/meta/reflection_imgui.h"
-#include "runtime/editor/scene_serializer.h"
 #include "runtime/function/global/global_context.h"
 #include "runtime/function/physics/physics_system.h"
 #include "runtime/function/render/resource/render_resource.h"
-#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
 #include "runtime/function/render/scene/render_scene.h"
-#include "runtime/resource/asset_manager/asset_manager.h"
-#include "runtime/resource/primitives/primitive_mesh.h"
 
 namespace Coconut {
+
+    namespace {
+        // 由内置图元类型构造刚体组件:
+        //   recipe != nullptr : Inspector 挂刚体, 用实体配方里记录的实际尺寸
+        //   recipe == nullptr : 物理面板演示按钮, 用图元默认尺寸
+        RigidBodyComponent makePrimitiveRigidBody(GeometryType type,
+                                                  const StaticMeshComponent* recipe) {
+            RigidBodyComponent body;  // 默认 Dynamic + Box 0.5 + mass 1.0
+
+            switch (type) {
+                case GeometryType::Box:
+                    body.shape_type   = RigidBodyShapeType::Box;
+                    body.half_extents = recipe ? recipe->primitive_half_extents : glm::vec3(0.5f);
+                    break;
+                case GeometryType::Sphere:
+                    body.shape_type = RigidBodyShapeType::Sphere;
+                    body.radius     = recipe ? recipe->primitive_radius : 0.5f;
+                    break;
+                case GeometryType::Capsule:
+                    body.shape_type  = RigidBodyShapeType::Capsule;
+                    body.radius      = recipe ? recipe->primitive_radius : 0.3f;
+                    body.half_height = recipe ? recipe->primitive_half_height : 0.7f;
+                    break;
+                case GeometryType::Cylinder:
+                    body.shape_type  = RigidBodyShapeType::Cylinder;
+                    body.radius      = recipe ? recipe->primitive_radius : 0.4f;
+                    body.half_height = recipe ? recipe->primitive_half_height : 0.5f;
+                    break;
+                case GeometryType::Plane: {
+                    // 平面网格是 2x2 的零厚度面片, 物理上用薄盒代替 (静态)。
+                    // 薄盒顶面要贴合平面网格 (位于实体本地 y=0), 所以碰撞体中心下移半高。
+                    const float half_x = recipe ? recipe->primitive_half_extents.x : 1.0f;
+                    body.motion_type      = RigidBodyMotionType::Static;
+                    body.shape_type       = RigidBodyShapeType::Box;
+                    body.half_extents     = glm::vec3(half_x, 0.05f, half_x);
+                    body.collider_offset  = glm::vec3(0.0f, -0.05f, 0.0f);
+                    body.friction         = 0.6f;
+                    body.restitution      = 0.0f;
+                    break;
+                }
+            }
+            return body;
+        }
+    }  // namespace
+
 
     // -------------------------------------------------------------------------
     // 物理控制面板 (嵌入主窗口)
@@ -55,7 +83,7 @@ namespace Coconut {
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("暂停状态下推进一个固定步长 (1/60 s)");
+            ImGui::SetTooltip("Advance one fixed step (1/60 s) while paused");
         }
 
         glm::vec3 gravity = physics->gravity();
@@ -88,54 +116,13 @@ namespace Coconut {
             return;
         }
 
-        RigidBodyComponent body;
-        body.motion_type = dynamic ? RigidBodyMotionType::Dynamic
-                                   : RigidBodyMotionType::Static;
-
-        switch (type) {
-            case GeometryType::Box:
-                body.shape_type   = RigidBodyShapeType::Box;
-                body.half_extents = glm::vec3(0.5f);
-                body.mass         = 1.0f;
-                break;
-            case GeometryType::Sphere:
-                body.shape_type = RigidBodyShapeType::Sphere;
-                body.radius     = 0.5f;
-                body.mass       = 1.0f;
-                break;
-            case GeometryType::Capsule:
-                body.shape_type  = RigidBodyShapeType::Capsule;
-                body.radius      = 0.3f;
-                body.half_height = 0.7f;
-                body.mass        = 1.0f;
-                break;
-            case GeometryType::Cylinder:
-                body.shape_type  = RigidBodyShapeType::Cylinder;
-                body.radius      = 0.4f;
-                body.half_height = 0.5f;
-                body.mass        = 1.0f;
-                break;
-            case GeometryType::Plane:
-                // 平面网格是 2x2 的零厚度面片, 物理上用薄盒代替 (静态)。
-                // 薄盒顶面要贴合平面网格 (位于实体本地 y=0), 所以碰撞体中心下移半高。
-                body.shape_type      = RigidBodyShapeType::Box;
-                body.half_extents    = glm::vec3(1.0f, 0.05f, 1.0f);
-                body.collider_offset = glm::vec3(0.0f, -0.05f, 0.0f);
-                body.friction        = 0.6f;
-                body.restitution     = 0.0f;
-                break;
+        RigidBodyComponent body = makePrimitiveRigidBody(type, nullptr);
+        if (type != GeometryType::Plane) {
+            body.motion_type = dynamic ? RigidBodyMotionType::Dynamic : RigidBodyMotionType::Static;
         }
 
-        addPrimitiveEntity(type, &body);
-
-        // 覆盖默认生成位置 (用于错开多个演示物体)
-        if (m_selected_entity != entt::null) {
-            if (auto* transform =
-                    m_render_scene->registry().try_get<TransformComponent>(m_selected_entity)) {
-                transform->use_source_matrix = false;
-                transform->position          = position;
-            }
-        }
+        // 位置由 addPrimitiveEntity 直接写入新实体的 Transform (避免生成后再覆盖)
+        addPrimitiveEntity(type, &body, &position);
     }
 
 
@@ -156,37 +143,8 @@ namespace Coconut {
 
         const auto* static_mesh = registry.try_get<StaticMeshComponent>(entity);
         if (static_mesh != nullptr && static_mesh->source == GeometrySource::Primitive) {
-            const auto type = static_cast<GeometryType>(static_mesh->primitive_type);
-            switch (type) {
-                case GeometryType::Box:
-                    body.shape_type   = RigidBodyShapeType::Box;
-                    body.half_extents = static_mesh->primitive_half_extents;
-                    break;
-                case GeometryType::Sphere:
-                    body.shape_type = RigidBodyShapeType::Sphere;
-                    body.radius     = static_mesh->primitive_radius;
-                    break;
-                case GeometryType::Capsule:
-                    body.shape_type  = RigidBodyShapeType::Capsule;
-                    body.radius      = static_mesh->primitive_radius;
-                    body.half_height = static_mesh->primitive_half_height;
-                    break;
-                case GeometryType::Cylinder:
-                    body.shape_type  = RigidBodyShapeType::Cylinder;
-                    body.radius      = static_mesh->primitive_radius;
-                    body.half_height = static_mesh->primitive_half_height;
-                    break;
-                case GeometryType::Plane:
-                    body.motion_type  = RigidBodyMotionType::Static;
-                    body.shape_type   = RigidBodyShapeType::Box;
-                    body.half_extents = glm::vec3(static_mesh->primitive_half_extents.x, 0.05f,
-                                                  static_mesh->primitive_half_extents.x);
-                    // 薄盒顶面贴合平面网格 (网格本地 y=0): 碰撞体中心下移半高
-                    body.collider_offset = glm::vec3(0.0f, -0.05f, 0.0f);
-                    body.friction     = 0.6f;
-                    body.restitution  = 0.0f;
-                    break;
-            }
+            body = makePrimitiveRigidBody(static_cast<GeometryType>(static_mesh->primitive_type),
+                                          static_mesh);
         } else if (static_mesh != nullptr && static_mesh->source == GeometrySource::Model) {
             // 导入模型 (glTF/glb): 默认的 Box(0.5) 是以实体原点为中心的 1m 立方体,
             // 而模型原点常在底面/尺寸也小得多 -> 视觉网格悬空在碰撞体内部, 永远落不到地。

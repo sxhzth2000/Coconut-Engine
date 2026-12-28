@@ -202,7 +202,10 @@ set(CCN_SOURCE_DIR
         runtime/function/render/pass/direct_light_shadow_pass.cpp
         runtime/function/render/pass/direct_light_shadow_pass.h
         runtime/function/render/pass/ui_pass.cpp
+        runtime/function/render/pass/ui/ui_internal.h
         runtime/function/render/pass/ui/ui_file_drop.cpp
+        runtime/function/render/pass/ui/ui_scene_io.cpp
+        runtime/function/render/pass/ui/ui_main_window.cpp
         runtime/function/render/pass/ui/ui_asset_panel.cpp
         runtime/function/render/pass/ui/ui_scene_panel.cpp
         runtime/function/render/pass/ui/ui_mesh_panel.cpp

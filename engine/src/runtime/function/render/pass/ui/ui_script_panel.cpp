@@ -4,30 +4,15 @@
 
 #include "runtime/function/render/pass/ui_pass.h"
 
-#include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <vector>
+#include <string>
 
 #include <imgui.h>
-#include <imgui_internal.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
 
 #include "runtime/core/base/file_dialog.h"
-#include "runtime/core/base/macro.h"
-#include "runtime/core/meta/reflection_imgui.h"
-#include "runtime/editor/scene_serializer.h"
-#include "runtime/function/global/global_context.h"
-#include "runtime/function/physics/physics_system.h"
-#include "runtime/function/render/resource/render_resource.h"
-#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
 #include "runtime/function/render/scene/render_scene.h"
-#include "runtime/resource/asset_manager/asset_manager.h"
-#include "runtime/resource/primitives/primitive_mesh.h"
 
 namespace Coconut {
 
@@ -103,8 +88,8 @@ end
             comp->reload_requested = true;
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Lua 脚本路径 (相对工程根/可执行目录);\n"
-                              "回车或失去焦点后重新加载脚本");
+            ImGui::SetTooltip("Lua script path (relative to project root / exe dir);\n"
+                              "reloads when you press Enter or leave the field");
         }
         ImGui::SameLine();
         if (ImGui::Button("...##lua")) {
@@ -117,25 +102,26 @@ end
             }
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("浏览 Lua 脚本文件 (.lua)");
+            ImGui::SetTooltip("Browse Lua script file (.lua)");
         }
 
         // ---- 开关 / 重载 ----
         ImGui::Checkbox("Enabled", &comp->enabled);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("取消勾选会调用 on_destroy 并停止执行; 重新勾选会再次执行 on_start");
+            ImGui::SetTooltip("Unchecking calls on_destroy and stops the script;\n"
+                              "re-checking runs on_start again");
         }
         ImGui::SameLine();
         ImGui::Checkbox("Auto reload", &comp->auto_reload);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("脚本文件保存后自动重新加载 (热重载)");
+            ImGui::SetTooltip("Reload automatically when the script file is saved");
         }
         ImGui::SameLine();
         if (ImGui::Button("Reload")) {
             comp->reload_requested = true;
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("立即重新加载脚本 (重新调用 on_start)");
+            ImGui::SetTooltip("Reload now (runs on_start again)");
         }
 
         // ---- 文件不存在: 提示并提供创建示例脚本 ----
@@ -160,7 +146,7 @@ end
                 }
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("在路径处写入一个绕 Y 轴旋转的示例脚本 (spin 演示)");
+                ImGui::SetTooltip("Write a sample script that spins around Y at the path above");
             }
         }
 
@@ -181,16 +167,18 @@ end
             ImGui::PopStyleColor();
         }
 
-        // ---- API 提示 ----
-        ImGui::SeparatorText("Script API");
-        ImGui::TextDisabled("Callbacks: on_start / on_update / on_destroy");
-        ImGui::TextDisabled("on_update(self, dt)  -- dt in seconds");
-        ImGui::TextDisabled("self:get_name(), get_world_position(), is_valid()");
-        ImGui::TextDisabled("self:get_position() / set_position(x, y, z)");
-        ImGui::TextDisabled("self:get_rotation() / set_rotation(x, y, z) [rad]");
-        ImGui::TextDisabled("self:get_rotation_degrees() / set_rotation_degrees()");
-        ImGui::TextDisabled("self:get_scale() / set_scale(x, y, z)");
-        ImGui::TextDisabled("log(...) / print(...), find_entity(name)");
+        // ---- API 提示 (默认折叠, 不占面板空间) ----
+        if (ImGui::TreeNode("Script API")) {
+            ImGui::TextDisabled("Callbacks: on_start / on_update / on_destroy");
+            ImGui::TextDisabled("on_update(self, dt)  -- dt in seconds");
+            ImGui::TextDisabled("self:get_name(), get_world_position(), is_valid()");
+            ImGui::TextDisabled("self:get_position() / set_position(x, y, z)");
+            ImGui::TextDisabled("self:get_rotation() / set_rotation(x, y, z) [rad]");
+            ImGui::TextDisabled("self:get_rotation_degrees() / set_rotation_degrees()");
+            ImGui::TextDisabled("self:get_scale() / set_scale(x, y, z)");
+            ImGui::TextDisabled("log(...) / print(...), find_entity(name)");
+            ImGui::TreePop();
+        }
 
         if (ImGui::Button("Remove Lua Script")) {
             registry.remove<LuaScriptComponent>(entity);
