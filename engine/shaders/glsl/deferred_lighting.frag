@@ -124,7 +124,23 @@ vec2 directionToEquirectUV(vec3 dir)
 
 vec3 sampleEnvironment(vec3 dir)
 {
-    return texture(in_environment_map, directionToEquirectUV(dir)).rgb;
+    // 必须显式指定 LOD: equirect 的 u 在 atan(z, x) 的 ±π 处有跳变 (接缝/世界 -X 方向)。
+    // 用隐式导数的 texture() 采样时, 跨接缝的像素 dudx ≈ 1 -> LOD 被算到最高级 mip (1x1 平均色),
+    // 在画面上表现为一条贯穿上下的亮白色竖线。天空背景本来就该用全分辨率 LOD0。
+    return textureLod(in_environment_map, directionToEquirectUV(dir), 0.0).rgb;
+}
+
+// 带 LOD 的环境采样: 环境图上传时已生成完整 mip 链 (见 createHdrTextureFromFloatPixels)
+//   lod = 0          : 原始全分辨率 HDR 环境 (天空背景)
+//   lod 随粗糙度增大  : 预滤波后的模糊环境, 太阳等极亮像素已被摊平
+vec3 sampleEnvironmentLod(vec3 dir, float lod)
+{
+    return textureLod(in_environment_map, directionToEquirectUV(dir), lod).rgb;
+}
+
+float environmentMaxLod()
+{
+    return max(float(textureQueryLevels(in_environment_map) - 1), 0.0);
 }
 
 float calculateDirectShadow(vec3 world_position, vec3 N, vec3 L)
@@ -284,17 +300,22 @@ void main()
         //    退化到原来的常数环境项, 保证不黑屏。
         {
             const float env_intensity = frame.light_color.w;
+            const float max_lod = environmentMaxLod();
 
-            // -- 7a. 间接漫反射: 用 N 方向采样环境图, 近似 irradiance --
-            const vec3 irradiance = sampleEnvironment(N);
+            // -- 7a. 间接漫反射: 采样 mip 链高层近似半球 irradiance --
+            //     不能直接采样 LOD0: 原始 HDR 环境图里的太阳像素会被当成一个极窄的强光,
+            //     物体旋转时法线扫过亮斑 -> 整面亮度瞬间暴涨 (颜色闪烁)。
+            //     取最高级下面两级 (4x2 / 2x1), 既把亮斑摊平, 又保留天空/地面的大致方向分布。
+            const float diffuse_lod = max(max_lod - 2.0, 0.0);
+            const vec3 irradiance = sampleEnvironmentLod(N, diffuse_lod);
             const vec3 diffuse_ibl = albedo * irradiance * env_intensity;
 
-            // -- 7b. 间接镜面反射: 用反射向量采样, 按粗糙度混合 --
+            // -- 7b. 间接镜面反射: 按粗糙度选预滤波 mip, 不再固定采样 LOD0 --
             const vec3 R = reflect(-V, N);
 
-            // 粗糙度越大, 采样方向越接近法线 (近似预滤波 mip)
+            // 粗糙度越大, 采样方向越向法线收拢, 采样 LOD 越高 (越模糊)
             const vec3 spec_dir = normalize(mix(R, N, roughness * roughness));
-            const vec3 spec_color = sampleEnvironment(spec_dir);
+            const vec3 spec_color = sampleEnvironmentLod(spec_dir, roughness * max_lod);
 
             const vec3 F0 = mix(vec3(0.04), albedo, metallic);
             const vec2 env_brdf = envBRDFApprox(roughness, max(dot(N, V), 0.0));

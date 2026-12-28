@@ -119,6 +119,12 @@ namespace Coconut {
         virtual void endSingleTimeCommands(vk::CommandBuffer command_buffer) = 0;
         virtual void copyBufferToImage(vk::Buffer buffer, vk::Image image, uint32_t width, uint32_t height,
                                        uint32_t layer_count) = 0;
+        // 把 buffer 中 buffer_offset 处的单个 mip 级数据拷贝到 image 的 mip_level 级
+        // (mip 链由 CPU 生成后逐级上传, 用于 HDR 环境图的 irradiance/预滤波采样)
+        virtual void copyBufferToImageMip(vk::Buffer buffer, vk::Image image, uint32_t width,
+                                          uint32_t height, uint32_t mip_level,
+                                          vk::DeviceSize buffer_offset,
+                                          uint32_t layer_count) = 0;
         virtual void transitionImageLayout(vk::Image image, vk::ImageLayout old_layout,
                                            vk::ImageLayout new_layout, uint32_t mip_levels, uint32_t layer_count) = 0;
 

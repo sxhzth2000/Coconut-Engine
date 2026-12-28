@@ -18,22 +18,18 @@ target_compile_definitions(CoconutEngine PRIVATE
 
 # 把 shader 复制到可执行文件目录, 这样从 build 目录启动也能找到资源。
 #
-# 注意: POST_BUILD 只在这个目标重新链接时才会执行。如果只改了 .glsl / .spv
-# 而 C++ 没变, shader 就不会被复制, 运行时就还在用输出目录里的旧 SPIR-V
-# (曾经导致"改了 shader 但画面没变化")。
-# 因此这里把 shader 文件声明成 CoconutEngine 的显式依赖, 保证它一改就重新链接,
-# 从而触发下面的复制步骤。
-file(GLOB COCONUT_SHADER_OUTPUTS CONFIGURE_DEPENDS
-        ${CMAKE_SOURCE_DIR}/engine/shaders/*.spv
-        ${CMAKE_SOURCE_DIR}/engine/shaders/glsl/*)
-
-set_property(TARGET CoconutEngine APPEND PROPERTY OBJECT_DEPENDS ${COCONUT_SHADER_OUTPUTS})
-
-add_custom_command(TARGET CoconutEngine POST_BUILD
+# 之前用 POST_BUILD 拷贝 + OBJECT_DEPENDS 强制重链接: 在 Ninja 生成器下
+# OBJECT_DEPENDS 对"只改了 .glsl/.spv 而 C++ 没变"的情况不会触发 CoconutEngine
+# 重链接, POST_BUILD 不执行 -> 输出目录里还是旧 SPIR-V (改了 shader 画面没变化)。
+# 改成独立的 ALL 目标, 每次构建都同步一遍 (copy_directory 内容相同会跳过, 开销极小),
+# 并且依赖 CCNShaders, 保证先编译 glsl -> spv 再拷贝。
+add_custom_target(CCNShadersToExe ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 ${CMAKE_SOURCE_DIR}/engine/shaders
                 $<TARGET_FILE_DIR:CoconutEngine>/shaders
         COMMENT "Copying shaders to the output directory")
+add_dependencies(CCNShadersToExe CCNShaders)
+add_dependencies(CoconutEngine CCNShadersToExe)
 
 # 把 assert (模型/贴图/环境贴图) 复制到 exe 同目录:
 # 运行时工作目录是 exe 所在目录, "assert/xxx" 和场景存档 "assert/scene.cscene"

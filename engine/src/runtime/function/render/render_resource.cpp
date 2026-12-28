@@ -519,10 +519,54 @@ namespace Coconut {
             return texture;
         }
 
+        // mip 链: 逐级 2x2 box 下采样到 1x1。
+        // IBL 漫反射/镜面反射用 textureLod 采样这些 mip:
+        //   - 高层 mip 把环境图里的太阳/高亮像素摊平 (近似半球 irradiance), 否则旋转时
+        //     面法线扫过亮斑会让整面亮度瞬间暴涨 -> 颜色闪烁;
+        //   - 镜面反射按 roughness 选 LOD, 不再永远采样 LOD0 的原始 HDR 像素。
+        const uint32_t mip_count =
+            static_cast<uint32_t>(std::floor(std::log2(static_cast<float>(std::max(width, height))))) + 1;
+
+        std::vector<std::vector<float>> mip_pixels(mip_count);
+        std::vector<uint32_t>           mip_widths(mip_count);
+        std::vector<uint32_t>           mip_heights(mip_count);
+        mip_pixels[0].assign(pixels, pixels + static_cast<size_t>(width) * height * 4);
+        mip_widths[0]  = width;
+        mip_heights[0] = height;
+        for (uint32_t m = 1; m < mip_count; ++m) {
+            const uint32_t pw = mip_widths[m - 1];
+            const uint32_t ph = mip_heights[m - 1];
+            const uint32_t cw = std::max(1u, pw >> 1);
+            const uint32_t ch = std::max(1u, ph >> 1);
+            mip_widths[m]  = cw;
+            mip_heights[m] = ch;
+
+            const std::vector<float>& src = mip_pixels[m - 1];
+            std::vector<float>&       dst = mip_pixels[m];
+            dst.resize(static_cast<size_t>(cw) * ch * 4);
+            for (uint32_t y = 0; y < ch; ++y) {
+                for (uint32_t x = 0; x < cw; ++x) {
+                    // 2x2 box 平均; 奇数尺寸 (非 2 的幂) 时边缘重复采样自身
+                    const uint32_t sx0 = std::min(x * 2, pw - 1);
+                    const uint32_t sx1 = std::min(x * 2 + 1, pw - 1);
+                    const uint32_t sy0 = std::min(y * 2, ph - 1);
+                    const uint32_t sy1 = std::min(y * 2 + 1, ph - 1);
+                    const float* p00 = &src[(static_cast<size_t>(sy0) * pw + sx0) * 4];
+                    const float* p10 = &src[(static_cast<size_t>(sy0) * pw + sx1) * 4];
+                    const float* p01 = &src[(static_cast<size_t>(sy1) * pw + sx0) * 4];
+                    const float* p11 = &src[(static_cast<size_t>(sy1) * pw + sx1) * 4];
+                    float*       out = &dst[(static_cast<size_t>(y) * cw + x) * 4];
+                    for (int c = 0; c < 4; ++c) {
+                        out[c] = 0.25f * (p00[c] + p10[c] + p01[c] + p11[c]);
+                    }
+                }
+            }
+        }
+
         vk::ImageCreateInfo image_info{};
         image_info.imageType     = vk::ImageType::e2D;
         image_info.extent        = vk::Extent3D(width, height, 1);
-        image_info.mipLevels     = 1;
+        image_info.mipLevels     = mip_count;
         image_info.arrayLayers   = 1;
         // 半精度浮点, 线性空间: 保留 HDR 动态范围
         image_info.format        = vk::Format::eR16G16B16A16Sfloat;
@@ -572,10 +616,21 @@ namespace Coconut {
                                          (mantissa >> 13));
         };
 
-        const size_t pixel_count = static_cast<size_t>(width) * height;
-        std::vector<uint16_t> half_data(pixel_count * 4);
-        for (size_t i = 0; i < pixel_count * 4; ++i) {
-            half_data[i] = float_to_half(pixels[i]);
+        // 所有 mip 级按顺序打包进同一个 staging buffer (RGBA16F 每纹素 8 字节, 偏移天然 4 字节对齐)
+        std::vector<vk::DeviceSize> mip_offsets(mip_count);
+        std::vector<uint16_t>       half_data;
+        size_t                      total_half_count = 0;
+        for (const std::vector<float>& level : mip_pixels) {
+            total_half_count += level.size();
+        }
+        half_data.reserve(total_half_count);
+        for (uint32_t m = 0; m < mip_count; ++m) {
+            mip_offsets[m] = static_cast<vk::DeviceSize>(half_data.size() * sizeof(uint16_t));
+            for (float value : mip_pixels[m]) {
+                half_data.push_back(float_to_half(value));
+            }
+            mip_pixels[m].clear();
+            mip_pixels[m].shrink_to_fit();
         }
 
         const vk::DeviceSize image_size = half_data.size() * sizeof(uint16_t);
@@ -588,10 +643,13 @@ namespace Coconut {
         m_rhi->mapBufferMemory(staging_allocation, half_data.data(), image_size);
 
         m_rhi->transitionImageLayout(texture._image_, vk::ImageLayout::eUndefined,
-                                     vk::ImageLayout::eTransferDstOptimal, 1, 1);
-        m_rhi->copyBufferToImage(staging_buffer, texture._image_, width, height, 1);
+                                     vk::ImageLayout::eTransferDstOptimal, mip_count, 1);
+        for (uint32_t m = 0; m < mip_count; ++m) {
+            m_rhi->copyBufferToImageMip(staging_buffer, texture._image_, mip_widths[m],
+                                        mip_heights[m], m, mip_offsets[m], 1);
+        }
         m_rhi->transitionImageLayout(texture._image_, vk::ImageLayout::eTransferDstOptimal,
-                                     vk::ImageLayout::eShaderReadOnlyOptimal, 1, 1);
+                                     vk::ImageLayout::eShaderReadOnlyOptimal, mip_count, 1);
 
         m_rhi->destroyBuffer(staging_buffer, staging_allocation);
 
@@ -601,7 +659,7 @@ namespace Coconut {
         view_info.format                          = image_info.format;
         view_info.subresourceRange.aspectMask     = vk::ImageAspectFlagBits::eColor;
         view_info.subresourceRange.baseMipLevel   = 0;
-        view_info.subresourceRange.levelCount     = 1;
+        view_info.subresourceRange.levelCount     = mip_count;
         view_info.subresourceRange.baseArrayLayer = 0;
         view_info.subresourceRange.layerCount     = 1;
 

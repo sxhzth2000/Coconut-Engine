@@ -253,6 +253,10 @@ namespace Coconut {
         virtual void endSingleTimeCommands(vk::CommandBuffer command_buffer) override;
         virtual void copyBufferToImage(vk::Buffer buffer, vk::Image image, uint32_t width, uint32_t height,
                                        uint32_t layer_count) override;
+        virtual void copyBufferToImageMip(vk::Buffer buffer, vk::Image image, uint32_t width,
+                                          uint32_t height, uint32_t mip_level,
+                                          vk::DeviceSize buffer_offset,
+                                          uint32_t layer_count) override;
         virtual void transitionImageLayout(vk::Image image, vk::ImageLayout old_layout,
                                            vk::ImageLayout new_layout, uint32_t mip_levels,
                                            uint32_t layer_count) override;

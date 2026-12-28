@@ -1543,6 +1543,27 @@ namespace Coconut {
         endSingleTimeCommands(command_buffer);
     }
 
+    void VulkanRHI::copyBufferToImageMip(vk::Buffer buffer, vk::Image image, uint32_t width,
+                                         uint32_t height, uint32_t mip_level,
+                                         vk::DeviceSize buffer_offset, uint32_t layer_count) {
+        vk::CommandBuffer command_buffer = beginSingleTimeCommands();
+
+        vk::BufferImageCopy region{};
+        region.bufferOffset      = buffer_offset;
+        region.bufferRowLength   = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask     = vk::ImageAspectFlagBits::eColor;
+        region.imageSubresource.mipLevel       = mip_level;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount     = layer_count;
+        region.imageOffset = vk::Offset3D(0, 0, 0);
+        region.imageExtent = vk::Extent3D(width, height, 1);
+
+        command_buffer.copyBufferToImage(buffer, image, vk::ImageLayout::eTransferDstOptimal, 1, &region);
+
+        endSingleTimeCommands(command_buffer);
+    }
+
     void VulkanRHI::transitionImageLayout(vk::Image image, vk::ImageLayout old_layout,
                                           vk::ImageLayout new_layout, uint32_t mip_levels,
                                           uint32_t layer_count) {
