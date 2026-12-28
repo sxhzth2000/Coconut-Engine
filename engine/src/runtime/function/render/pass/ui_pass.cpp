@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <vector>
 
@@ -810,6 +811,15 @@ namespace Coconut {
                           is_transparent ? "  [T]" : "");
 
             if (ImGui::Selectable(label, selected)) {
+                // 切换选中实体时, 结束上一个实体可能残留的"路径编辑中"状态并触发重载
+                if (m_selected_entity != entt::null && m_selected_entity != entity) {
+                    if (auto* prev = registry.try_get<LuaScriptComponent>(m_selected_entity)) {
+                        if (prev->editing_path) {
+                            prev->editing_path     = false;
+                            prev->reload_requested = true;
+                        }
+                    }
+                }
                 m_selected_entity = entity;
             }
 
@@ -1030,6 +1040,30 @@ namespace Coconut {
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("加载 Quaternius Creep 怪兽 (55 关节, 17 段动画, GPU 蒙皮);\n"
                                   "选中后可在 Inspector 的 SkeletonComponent 中切换动画或修改关节局部 TRS");
+            }
+
+            ImGui::Separator();
+
+            // ---- Lua 脚本演示 ----
+            ImGui::TextDisabled("Scripting:");
+            if (ImGui::Selectable("Lua Script Object (Cube + spin.lua)")) {
+                const entt::entity previous = m_selected_entity;
+                addPrimitiveEntity(GeometryType::Box);
+                if (m_selected_entity != previous && m_selected_entity != entt::null &&
+                    registry.valid(m_selected_entity)) {
+                    LuaScriptComponent lua;
+                    lua.script_path = "assert/scripts/spin.lua";
+                    registry.emplace_or_replace<LuaScriptComponent>(m_selected_entity, lua);
+                    if (auto* transform =
+                            registry.try_get<TransformComponent>(m_selected_entity)) {
+                        transform->position = glm::vec3(1.05f, -1.35f, 1.45f);
+                    }
+                    m_scene_status = "Added Lua script object (spin.lua)";
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("添加一个立方体并挂上 LuaScriptComponent;\n"
+                                  "assert/scripts/spin.lua 每帧绕 Y 轴旋转它");
             }
 
             ImGui::Separator();
@@ -1560,6 +1594,19 @@ namespace Coconut {
             buildSkeletonPanel(entity);
         }
 
+        // Lua 脚本组件 (手写面板: 路径 / 状态 / 热重载)
+        if (registry.all_of<LuaScriptComponent>(entity)) {
+            buildLuaScriptPanel(entity);
+        } else {
+            if (ImGui::Button("Add Lua Script")) {
+                registry.emplace<LuaScriptComponent>(entity);
+                m_scene_status = "Added LuaScriptComponent (assert/scripts/spin.lua)";
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("挂上 LuaScriptComponent, 由 LuaSystem 每帧执行 on_update(self, dt)");
+            }
+        }
+
         // 刚体组件: 反射驱动编辑 + 挂载/移除按钮
         drawReflectiveComponent(registry, entity, "RigidBodyComponent", true);
         if (registry.all_of<StaticMeshComponent>(entity)) {
@@ -1760,6 +1807,173 @@ namespace Coconut {
 
         for (int root : roots) {
             draw_joint(root);
+        }
+    }
+
+    namespace {
+        // "Create sample script" 写入的模板 (与 engine/assert/scripts/spin.lua 一致)
+        const char* k_sample_lua_script = R"LUA(-- spin.lua: rotate this entity around the Y axis.
+-- Lifecycle callbacks (all optional):
+--   on_start(self)           called once after the script is loaded (or reloaded)
+--   on_update(self, dt)      called every frame, dt in seconds
+--   on_destroy(self)         called when the component/entity is removed
+
+local speed = 1.6  -- radians per second
+
+function on_start(self)
+    log("spin.lua: start on '" .. self:get_name() .. "'")
+end
+
+function on_update(self, dt)
+    local rx, ry, rz = self:get_rotation()
+    self:set_rotation(rx, ry + speed * dt, rz)
+end
+)LUA";
+
+        // 脚本路径是否存在 (与 LuaSystem 相同的查找顺序: 当前目录 -> engine/<path>)
+        bool luaScriptFileExists(const std::string& path) {
+            if (path.empty()) {
+                return false;
+            }
+            std::error_code        ec;
+            const std::filesystem::path p(path);
+            if (p.is_absolute()) {
+                return std::filesystem::is_regular_file(p, ec);
+            }
+            return std::filesystem::is_regular_file(p, ec) ||
+                   std::filesystem::is_regular_file(std::filesystem::path("engine") / p, ec);
+        }
+
+    }  // namespace
+
+    void UIPass::buildLuaScriptPanel(entt::entity entity) {
+        if (!m_render_scene) {
+            return;
+        }
+
+        auto& registry = m_render_scene->registry();
+        LuaScriptComponent* comp = registry.try_get<LuaScriptComponent>(entity);
+        if (!comp) {
+            return;
+        }
+
+        if (!ImGui::CollapsingHeader("LuaScriptComponent",
+                                     ImGuiTreeNodeFlags_DefaultOpen)) {
+            // 折叠时面板不再提交 InputText: 清理编辑状态, 避免脚本一直停在"编辑路径中"
+            if (comp->editing_path) {
+                comp->editing_path     = false;
+                comp->reload_requested = true;
+            }
+            return;
+        }
+
+        // ---- 脚本路径 ----
+        char path_buf[256];
+        std::snprintf(path_buf, sizeof(path_buf), "%s", comp->script_path.c_str());
+
+        ImGui::SetNextItemWidth(-240.0f);
+        if (ImGui::InputText("Script path", path_buf, sizeof(path_buf))) {
+            comp->script_path = path_buf;
+        }
+        // 编辑中不让 LuaSystem 按中间路径反复重载; 结束编辑后再载入最终路径
+        comp->editing_path = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            comp->reload_requested = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Lua 脚本路径 (相对工程根/可执行目录);\n"
+                              "回车或失去焦点后重新加载脚本");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("...##lua")) {
+            const std::string picked =
+                openFileDialog("打开 Lua 脚本", FileFilters::Lua(), "lua");
+            if (!picked.empty()) {
+                comp->script_path     = toProjectRelative(picked);
+                comp->reload_requested = true;
+                comp->editing_path     = false;
+            }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("浏览 Lua 脚本文件 (.lua)");
+        }
+
+        // ---- 开关 / 重载 ----
+        ImGui::Checkbox("Enabled", &comp->enabled);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("取消勾选会调用 on_destroy 并停止执行; 重新勾选会再次执行 on_start");
+        }
+        ImGui::SameLine();
+        ImGui::Checkbox("Auto reload", &comp->auto_reload);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("脚本文件保存后自动重新加载 (热重载)");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reload")) {
+            comp->reload_requested = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("立即重新加载脚本 (重新调用 on_start)");
+        }
+
+        // ---- 文件不存在: 提示并提供创建示例脚本 ----
+        if (!luaScriptFileExists(comp->script_path)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.30f, 1.0f),
+                               "Script file not found: %s", comp->script_path.c_str());
+            if (ImGui::Button("Create sample script")) {
+                std::error_code           ec;
+                const std::filesystem::path target(comp->script_path);
+                if (target.has_parent_path()) {
+                    std::filesystem::create_directories(target.parent_path(), ec);
+                }
+                std::ofstream out(target, std::ios::binary | std::ios::trunc);
+                if (out.is_open()) {
+                    out << k_sample_lua_script;
+                    out.close();
+                    comp->reload_requested = true;
+                    comp->editing_path     = false;
+                    m_scene_status = "Created sample script: " + comp->script_path;
+                } else {
+                    m_scene_status = "Failed to create script: " + comp->script_path;
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("在路径处写入一个绕 Y 轴旋转的示例脚本 (spin 演示)");
+            }
+        }
+
+        // ---- 运行状态 / 错误信息 ----
+        if (comp->running) {
+            ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.55f, 1.0f), "Status: running");
+        } else if (!comp->enabled) {
+            ImGui::TextDisabled("Status: disabled");
+        } else if (!comp->last_error.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, 1.0f), "Status: error (stopped)");
+        } else {
+            ImGui::TextDisabled("Status: waiting to load");
+        }
+
+        if (!comp->last_error.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.40f, 1.0f));
+            ImGui::TextWrapped("Error: %s", comp->last_error.c_str());
+            ImGui::PopStyleColor();
+        }
+
+        // ---- API 提示 ----
+        ImGui::SeparatorText("Script API");
+        ImGui::TextDisabled("Callbacks: on_start / on_update / on_destroy");
+        ImGui::TextDisabled("on_update(self, dt)  -- dt in seconds");
+        ImGui::TextDisabled("self:get_name(), get_world_position(), is_valid()");
+        ImGui::TextDisabled("self:get_position() / set_position(x, y, z)");
+        ImGui::TextDisabled("self:get_rotation() / set_rotation(x, y, z) [rad]");
+        ImGui::TextDisabled("self:get_rotation_degrees() / set_rotation_degrees()");
+        ImGui::TextDisabled("self:get_scale() / set_scale(x, y, z)");
+        ImGui::TextDisabled("log(...) / print(...), find_entity(name)");
+
+        if (ImGui::Button("Remove Lua Script")) {
+            registry.remove<LuaScriptComponent>(entity);
+            m_scene_status = "Removed LuaScriptComponent";
+            return;
         }
     }
 

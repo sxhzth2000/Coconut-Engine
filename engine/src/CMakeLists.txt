@@ -42,6 +42,55 @@ target_include_directories(nlohmann_json INTERFACE
 
 
 # -----------------------------------------------------------------------------
+# Lua 5.4 (vendored at engine/3rdparty/lua): Lua 脚本组件后端
+#
+# 静态库, 只编译核心库 (不含 lua.c 解释器 / luac.c 编译器)。
+# 运行时通过 lua_system.cpp 的 C API 嵌入。
+# -----------------------------------------------------------------------------
+set(COCONUT_LUA_DIR ${CMAKE_SOURCE_DIR}/engine/3rdparty/lua)
+add_library(lua STATIC
+        ${COCONUT_LUA_DIR}/lapi.c
+        ${COCONUT_LUA_DIR}/lauxlib.c
+        ${COCONUT_LUA_DIR}/lbaselib.c
+        ${COCONUT_LUA_DIR}/lcode.c
+        ${COCONUT_LUA_DIR}/lcorolib.c
+        ${COCONUT_LUA_DIR}/lctype.c
+        ${COCONUT_LUA_DIR}/ldblib.c
+        ${COCONUT_LUA_DIR}/ldebug.c
+        ${COCONUT_LUA_DIR}/ldo.c
+        ${COCONUT_LUA_DIR}/ldump.c
+        ${COCONUT_LUA_DIR}/lfunc.c
+        ${COCONUT_LUA_DIR}/lgc.c
+        ${COCONUT_LUA_DIR}/linit.c
+        ${COCONUT_LUA_DIR}/liolib.c
+        ${COCONUT_LUA_DIR}/llex.c
+        ${COCONUT_LUA_DIR}/lmathlib.c
+        ${COCONUT_LUA_DIR}/lmem.c
+        ${COCONUT_LUA_DIR}/loadlib.c
+        ${COCONUT_LUA_DIR}/lobject.c
+        ${COCONUT_LUA_DIR}/lopcodes.c
+        ${COCONUT_LUA_DIR}/loslib.c
+        ${COCONUT_LUA_DIR}/lparser.c
+        ${COCONUT_LUA_DIR}/lstate.c
+        ${COCONUT_LUA_DIR}/lstring.c
+        ${COCONUT_LUA_DIR}/lstrlib.c
+        ${COCONUT_LUA_DIR}/ltable.c
+        ${COCONUT_LUA_DIR}/ltablib.c
+        ${COCONUT_LUA_DIR}/ltm.c
+        ${COCONUT_LUA_DIR}/lundump.c
+        ${COCONUT_LUA_DIR}/lutf8lib.c
+        ${COCONUT_LUA_DIR}/lvm.c
+        ${COCONUT_LUA_DIR}/lzio.c)
+target_include_directories(lua PUBLIC ${COCONUT_LUA_DIR})
+if (MSVC)
+    target_compile_definitions(lua PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(lua PRIVATE /W0)
+else()
+    target_compile_options(lua PRIVATE -w)
+endif()
+
+
+# -----------------------------------------------------------------------------
 # ImGui (vendored docking branch, v1.93.2 WIP) + ImGuizmo
 #
 # docking 分支提供 ImGui::DockSpaceOverViewport / ImGuiConfigFlags_DockingEnable,
@@ -153,6 +202,10 @@ set(CCN_SOURCE_DIR
         runtime/function/physics/physics_system.cpp
         runtime/function/physics/physics_system.h
 
+        # Lua 脚本系统 (function/script/): 执行 LuaScriptComponent
+        runtime/function/script/lua_system.cpp
+        runtime/function/script/lua_system.h
+
         # 注意: 组件定义在 resource/res_type/components/，
         #       RenderScene 在 function/render/render_scene.*
         #       (旧的 function/ecs/ 目录已废弃)
@@ -183,6 +236,7 @@ set(CCN_SOURCE_DIR
         runtime/resource/res_type/components/rigid_body_component.h
         runtime/resource/res_type/components/skeleton_component.h
         runtime/resource/res_type/components/skeleton_component.cpp
+        runtime/resource/res_type/components/lua_script_component.h
 
         # 内置图元 (primitives/): Cube/Sphere/Plane/Cylinder/Capsule
         runtime/resource/primitives/primitive_mesh.cpp
@@ -218,6 +272,7 @@ target_link_libraries(CCN PUBLIC
         nlohmann_json
         OpenEXR::OpenEXR
         Jolt::Jolt
+        lua
 )
 target_compile_definitions(CCN
         PRIVATE

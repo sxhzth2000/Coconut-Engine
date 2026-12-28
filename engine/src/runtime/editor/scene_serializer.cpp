@@ -250,6 +250,15 @@ namespace Coconut {
                 };
             }
 
+            // Lua 脚本组件: 只保存配置 (运行状态由 LuaSystem 重建)
+            if (const auto* lua = registry.try_get<LuaScriptComponent>(entity)) {
+                components["LuaScriptComponent"] = {
+                    {"script_path", lua->script_path},
+                    {"enabled", lua->enabled},
+                    {"auto_reload", lua->auto_reload},
+                };
+            }
+
             // 标记组件
             if (registry.all_of<TransparentTag>(entity)) {
                 components["TransparentTag"] = true;
@@ -513,6 +522,17 @@ namespace Coconut {
                 rigid_body.angular_velocity = jsonToVec3(
                     r.value("angular_velocity", json::array()), glm::vec3(0.0f));
                 registry.emplace<RigidBodyComponent>(entity, rigid_body);
+            }
+
+            // Lua 脚本组件
+            if (components.contains("LuaScriptComponent")) {
+                const json& l = components["LuaScriptComponent"];
+                LuaScriptComponent lua;
+                lua.script_path = l.value("script_path",
+                                          std::string{"assert/scripts/spin.lua"});
+                lua.enabled     = l.value("enabled", true);
+                lua.auto_reload = l.value("auto_reload", true);
+                registry.emplace<LuaScriptComponent>(entity, std::move(lua));
             }
 
             // 标记组件

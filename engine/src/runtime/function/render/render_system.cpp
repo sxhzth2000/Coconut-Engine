@@ -14,6 +14,7 @@
 #include "runtime/function/global/global_context.h"
 #include "runtime/function/camera/camera_controller.h"
 #include "runtime/function/physics/physics_system.h"
+#include "runtime/function/script/lua_system.h"
 #include "runtime/function/render/window_system.h"
 #include "runtime/core/input/input_system.h"
 #include "runtime/editor/scene_serializer.h"
@@ -113,6 +114,18 @@ namespace Coconut {
             }
         }
 
+        // ---------------------------------------------------------------
+        // 2c. Lua 脚本系统: 同样绑定当前场景 (实体/组件直接读写同一份 ECS)
+        // ---------------------------------------------------------------
+        if (auto script_resource = std::dynamic_pointer_cast<RenderResource>(m_render_resource)) {
+            m_lua_system = std::make_shared<LuaSystem>();
+            if (!m_lua_system->initialize(
+                    &script_resource->m_global_render_resource._render_scene)) {
+                LOG_ERROR("Failed to initialize Lua script system");
+                m_lua_system.reset();
+            }
+        }
+
         // 3. 初始化渲染管线 (render pass / pipeline / descriptor set)
         RenderPipelineInitInfo pipeline_init_info;
         pipeline_init_info.render_resource = m_render_resource;
@@ -140,7 +153,13 @@ namespace Coconut {
             m_render_pipeline.reset();
         }
 
-        // 1b. 物理系统: 它只引用 RenderScene, 必须在场景资源销毁前关闭
+        // 1b. 脚本系统: 调用 on_destroy 并关闭 Lua 状态, 必须在场景资源销毁前
+        if (m_lua_system) {
+            m_lua_system->shutdown();
+            m_lua_system.reset();
+        }
+
+        // 1c. 物理系统: 它只引用 RenderScene, 必须在场景资源销毁前关闭
         if (m_physics_system) {
             m_physics_system->shutdown();
             m_physics_system.reset();
@@ -228,6 +247,19 @@ namespace Coconut {
         // ---------------------------------------------------------------
         if (auto asset_manager = g_runtime_global_context.m_resource_manager) {
             asset_manager->pollAsyncLoads();
+        }
+
+        // ---------------------------------------------------------------
+        // 0c-2. Lua 脚本: 在物理和渲染采集之前执行
+        //       (脚本修改的 Transform 同一帧就能被物理/渲染看到;
+        //        之后 UI 面板读到的也是本帧更新后的 running / last_error)
+        // ---------------------------------------------------------------
+        if (m_lua_system) {
+            const float script_delta =
+                g_runtime_global_context.m_time_system
+                    ? g_runtime_global_context.m_time_system->rawDeltaTime()
+                    : 0.0f;
+            m_lua_system->update(script_delta);
         }
 
         // ---------------------------------------------------------------

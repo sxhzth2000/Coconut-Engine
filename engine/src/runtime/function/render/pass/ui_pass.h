@@ -141,6 +141,9 @@ namespace Coconut {
         // 骨骼组件面板: 关节树 + 局部 TRS 编辑 + 重置绑定姿态
         void buildSkeletonPanel(entt::entity entity);
 
+        // Lua 脚本组件面板: 脚本路径 / 热重载 / 运行状态 / 错误信息 / 移除
+        void buildLuaScriptPanel(entt::entity entity);
+
         // 首次运行 (无 imgui.ini) 时建立默认停靠布局;
         // 之后布局由 imgui.ini 持久化, 用户拖动窗口后会被记住。
         void setupDefaultLayout();

@@ -15,6 +15,7 @@ namespace Coconut {
     class VulkanRHI;
     class WindowSystem;
     class PhysicsSystem;
+    class LuaSystem;
     struct RenderSystemInitInfo {
         std::shared_ptr<WindowSystem> window_system;
 
@@ -33,6 +34,9 @@ namespace Coconut {
 
         // 物理系统 (由 RenderSystem 拥有, 绑定当前场景的 RenderScene)
         std::shared_ptr<PhysicsSystem> physicsSystem() const { return m_physics_system; }
+
+        // Lua 脚本系统 (由 RenderSystem 拥有, 绑定当前场景的 RenderScene)
+        std::shared_ptr<LuaSystem> luaSystem() const { return m_lua_system; }
 
     private:
         // 重建 swapchain 及各 pass 中与 image 绑定的资源。
@@ -53,6 +57,8 @@ namespace Coconut {
         std::shared_ptr<CameraController>   m_camera_controller;
         // 物理系统: Jolt 封装 + ECS 刚体同步 (位于 function/physics/)
         std::shared_ptr<PhysicsSystem>      m_physics_system;
+        // Lua 脚本系统: 执行 LuaScriptComponent (位于 function/script/)
+        std::shared_ptr<LuaSystem>          m_lua_system;
 
         // 窗口在首帧 present 之后才显示, 避免 Windows 默认白色背景闪烁
         bool m_first_frame_presented{false};

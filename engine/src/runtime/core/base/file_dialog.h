@@ -53,6 +53,11 @@ namespace Coconut {
             return "Coconut Scene (*.cscene)\0*.cscene\0"
                    "All Files (*.*)\0*.*\0\0";
         }
+        // Lua 脚本
+        inline const char* Lua() {
+            return "Lua Scripts (*.lua)\0*.lua\0"
+                   "All Files (*.*)\0*.*\0\0";
+        }
     }  // namespace FileFilters
 
 }  // namespace Coconut

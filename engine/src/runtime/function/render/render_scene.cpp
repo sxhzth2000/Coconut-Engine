@@ -102,6 +102,15 @@ namespace Coconut {
             m_registry.emplace<SkeletonComponent>(target, std::move(copy));
         }
 
+        // Lua 脚本组件: 只复制配置, 运行状态由 LuaSystem 为副本重新初始化
+        if (const auto* lua = m_registry.try_get<LuaScriptComponent>(source)) {
+            LuaScriptComponent copy;
+            copy.script_path = lua->script_path;
+            copy.enabled     = lua->enabled;
+            copy.auto_reload = lua->auto_reload;
+            m_registry.emplace<LuaScriptComponent>(target, std::move(copy));
+        }
+
         return target;
     }
 
