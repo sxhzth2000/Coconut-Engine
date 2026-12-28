@@ -4,7 +4,6 @@
 
 #pragma once
 #include <memory>
-#include "runtime/function/render/render_swap_context.h"
 
 namespace Coconut {
     class CameraController;

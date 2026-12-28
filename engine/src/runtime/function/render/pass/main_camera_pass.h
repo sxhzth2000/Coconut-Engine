@@ -10,8 +10,8 @@
 
 #include <VulkanMemoryAllocator/include/vk_mem_alloc.h>
 
-#include "runtime/function/render/render_common.h"
-#include "runtime/function/render/render_pass.h"
+#include "runtime/function/render/common/render_common.h"
+#include "runtime/function/render/pipeline/render_pass.h"
 
 namespace Coconut {
 
@@ -131,6 +131,12 @@ namespace Coconut {
         void drawForwardTransparent(uint32_t image_index, uint32_t frame_index);
 
     private:
+        // 各图形管线创建 (定义在 main_camera_pass_pipelines.cpp)
+        void createMeshGbufferPipeline();
+        void createDeferredLightingPipeline();
+        void createForwardLightingPipeline();
+        void createForwardLightingBackPipeline();
+
         std::vector<vk::Framebuffer> m_swap_chain_framebuffers;
 
         // 每张 swapchain image 一套 G-Buffer, 支持 3 帧在飞

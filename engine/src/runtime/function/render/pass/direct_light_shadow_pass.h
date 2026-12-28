@@ -10,8 +10,8 @@
 #include <VulkanMemoryAllocator/include/vk_mem_alloc.h>
 #include <glm/glm.hpp>
 
-#include "runtime/function/render/render_pass.h"
-#include "runtime/function/render/render_common.h"
+#include "runtime/function/render/pipeline/render_pass.h"
+#include "runtime/function/render/common/render_common.h"
 
 namespace Coconut {
 

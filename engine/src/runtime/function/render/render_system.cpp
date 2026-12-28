@@ -8,9 +8,9 @@
 #include <filesystem>
 #include <thread>
 
-#include "interface/vulkan/vulkan_rhi.h"
-#include "render_pipeline.h"
-#include "render_resource.h"
+#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
+#include "runtime/function/render/pipeline/render_pipeline.h"
+#include "runtime/function/render/resource/render_resource.h"
 #include "runtime/function/global/global_context.h"
 #include "runtime/function/camera/camera_controller.h"
 #include "runtime/function/physics/physics_system.h"

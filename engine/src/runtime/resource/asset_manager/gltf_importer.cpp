@@ -8,7 +8,7 @@
 
 #include "runtime/core/base/asset_path.h"
 #include "runtime/core/base/macro.h"
-#include "runtime/function/render/render_resource_base.h"
+#include "runtime/function/render/resource/render_resource_base.h"
 
 namespace Coconut {
 

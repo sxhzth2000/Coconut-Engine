@@ -1,0 +1,5 @@
+Monster ("Creep") from Quaternius "Ultimate Monsters" pack
+Author: Quaternius (https://quaternius.com/packs/ultimatemonsters.html)
+License: CC0 1.0 Universal (public domain)
+Contains: 1 skinned mesh, 55 joints, 17 animation clips (Walk1_Action, Roar_Action, ...)
+File: Monster.glb (downloaded from the CC0 mirror in yerdaulet-damir/liminal assets manifest)

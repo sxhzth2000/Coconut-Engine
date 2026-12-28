@@ -14,7 +14,7 @@
 #include <string>
 
 #include "runtime/editor/scene_environment.h"
-#include "runtime/function/render/render_scene.h"
+#include "runtime/function/render/scene/render_scene.h"
 
 namespace Coconut {
 

@@ -13,7 +13,7 @@
 
 #include <glm/glm.hpp>
 
-#include "runtime/function/render/render_type.h"
+#include "runtime/function/render/common/render_type.h"
 #include "runtime/resource/res_type/types.h"
 
 namespace Coconut {

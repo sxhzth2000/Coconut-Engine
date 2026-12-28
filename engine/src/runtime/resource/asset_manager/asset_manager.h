@@ -19,7 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "runtime/function/render/render_type.h"
+#include "runtime/function/render/common/render_type.h"
 
 namespace Coconut {
 

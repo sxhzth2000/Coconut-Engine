@@ -40,7 +40,8 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 ### 环境光照（IBL）
 
 - **EXR/HDR 解码**：OpenEXR（`OpenEXR::OpenEXR`）读取 equirectangular EXR，支持全部压缩（含 DWAA/DWAB）
-- **HDR 纹理上传**：float RGBA → `R16G16B16A16_SFLOAT`，线性空间保留高动态范围- **shader 采样**：
+- **HDR 纹理上传**：float RGBA → `R16G16B16A16_SFLOAT`，线性空间保留高动态范围
+- **shader 采样**：
   - 间接漫反射 = `albedo × sampleEnv(N)`（沿法线采样，近似 irradiance）
   - 间接镜面 = `sampleEnv(mix(R, N, roughness²)) × envBRDFApprox(...)`
   - 金属材质无漫反射项；`occlusion` 作用于两者
@@ -60,7 +61,7 @@ glTF / 图元 → G-Buffer pass → Deferred lighting pass → Forward transpare
 > 解码结果统一为 RGBA float，非法线/粗糙度等线性贴图转 8-bit 上传。
 
 **vcpkg 依赖**（需手动安装到 vcpkg）：`vulkan`、`spdlog`、`glfw3`、`openexr`。
-其余第三方（imgui-docking、ImGuizmo、entt、nlohmann/json、VulkanMemoryAllocator）
+其余第三方（imgui-docking、ImGuizmo、entt、nlohmann/json、VulkanMemoryAllocator、Jolt、Lua 5.4）
 已 vendored 在 `engine/3rdparty/`，无需额外安装。
 构建时 vcpkg 的 applocal 会自动把 OpenEXR 的 DLL 复制到可执行文件旁。
 
@@ -197,7 +198,7 @@ CoconutEngine/
 ├── generate_reflection.bat     # 重新生成反射代码
 ├── README.md
 ├── engine/
-│   ├── 3rdparty/               # imgui-docking / ImGuizmo / entt / json (源码)
+│   ├── 3rdparty/               # imgui-docking / ImGuizmo / entt / json / Jolt / lua / VMA (源码)
 │   ├── assert/                 # glTF 模型 / 贴图 / .casset / .cscene
 │   ├── shaders/                # GLSL 源码 + 编译后的 SPIR-V
 │   └── src/
@@ -209,23 +210,40 @@ CoconutEngine/
 │       └── runtime/
 │           ├── core/           # log / time / input / meta(反射) / base
 │           ├── platform/       # 平台抽象
-│           ├── editor/         # 入口 main + 场景序列化 (scene_serializer)
+│           ├── editor/         # 入口 main + scene_serializer(_components / _internal.h)
 │           ├── function/
 │           │   ├── global/     # RuntimeGlobalContext 系统聚合
 │           │   ├── camera/     # CameraController
+│           │   ├── physics/    # physics_system / physics_system_impl / physics_jolt_helpers.h
+│           │   ├── script/     # lua_system / lua_entity_api
 │           │   └── render/
-│           │       ├── interface/vulkan/  # RHI / Vulkan 封装
-│           │       ├── pass/              # main_camera_pass / ui_pass
-│           │       ├── render_scene.*     # ECS 世界
-│           │       ├── render_resource.*  # GPU 资源 + 几何重建
-│           │       └── render_pipeline.*  # 每帧驱动
+│           │       ├── render_system.*       # 渲染系统入口（每帧驱动）
+│           │       ├── common/               # render_type / render_mesh / render_common
+│           │       ├── rhi/                  # RHI 接口 (rhi.* / rhi_struct.h)
+│           │       │   └── vulkan/           # vulkan_rhi_* (context/swapchain/pipeline/resource/command)
+│           │       ├── pipeline/             # render_pipeline(_base) / render_pass(_base)
+│           │       ├── pass/                 # main_camera_pass(_pipeline/_descriptors/_draw/_pipelines)
+│           │       │   │                     # + direct_light_shadow_pass / ui_pass
+│           │       │   └── ui/               # ui_file_drop / asset / scene / mesh / physics / skeleton / script panel
+│           │       ├── resource/             # render_resource(_base/_geometry/_texture/_material) + gltf_loader_*
+│           │       └── scene/                # render_scene (ECS 世界)
 │           └── resource/
 │               ├── asset_manager/   # 资源加载/缓存/序列化
 │               ├── primitives/      # 内置图元生成
 │               └── res_type/
-│                   ├── components/  # ECS 组件（反射标注）
+│                   ├── components/  # ECS 组件（反射标注）+ skeleton_component / skeleton_animation
 │                   └── data/        # Geometry 等数据类型
 ```
+
+**源码组织约定**：
+
+- 类过大时按职责拆多个编译单元，仍定义同一类的成员函数：
+  `xxx.cpp` 放生命周期与对外接口，`xxx_pipeline.cpp` / `xxx_descriptors.cpp` / `xxx_draw.cpp` /
+  `xxx_pipelines.cpp` 等按子系统分；`render_resource` 拆 `_geometry` / `_texture` / `_material`；
+  `ui_pass` 的各个面板拆到 `pass/ui/ui_*_panel.cpp`；`gltf_loader` 拆 `_materials` / `_meshes` / `_animation`。
+- 模块内共享的辅助函数放 `xxx_internal.h` 或 `xxx_utils.h`，用 `namespace xxx_detail` + `inline`
+  定义，头文件只声明不定义的东西不进 `inline`，避免 ODR 冲突。
+- 渲染模块内部 include 一律写完整路径：`runtime/function/render/<子目录>/<文件>.h`。
 
 ## 构建与运行
 

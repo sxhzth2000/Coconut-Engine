@@ -2,10 +2,10 @@
 
 #include <array>
 
-#include "../render_mehs.h"
+#include "runtime/function/render/common/render_mesh.h"
 #include "runtime/core/base/macro.h"
-#include "runtime/function/render/interface/vulkan/vulkan_rhi.h"
-#include "runtime/function/render/render_resource.h"
+#include "runtime/function/render/rhi/vulkan/vulkan_rhi.h"
+#include "runtime/function/render/resource/render_resource.h"
 
 namespace Coconut {
 

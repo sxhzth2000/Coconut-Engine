@@ -159,55 +159,95 @@ set(CCN_SOURCE_DIR
         runtime/function/render/window_system.h
         runtime/engine.cpp
         runtime/engine.h
-        runtime/function/render/interface/rhi.h
-        runtime/function/render/interface/vulkan/vulkan_rhi.cpp
-        runtime/function/render/interface/vulkan/vulkan_rhi.h
+        # ---- Render 模块: 入口 ----
         runtime/function/render/render_system.cpp
         runtime/function/render/render_system.h
-        runtime/function/render/interface/vulkan/vulkan_rhi_struct.h
-        runtime/function/render/render_pass_base.cpp
-        runtime/function/render/render_pass_base.h
+
+        # ---- Render 模块: 公共类型 (common/) ----
+        runtime/function/render/common/render_common.h
+        runtime/function/render/common/render_type.h
+        runtime/function/render/common/render_mesh.h
+
+        # ---- Render 模块: RHI 抽象与 Vulkan 后端 (rhi/) ----
+        runtime/function/render/rhi/rhi.h
+        runtime/function/render/rhi/rhi_struct.h
+        runtime/function/render/rhi/vulkan/vulkan_rhi.cpp
+        runtime/function/render/rhi/vulkan/vulkan_rhi_context.cpp
+        runtime/function/render/rhi/vulkan/vulkan_rhi_swapchain.cpp
+        runtime/function/render/rhi/vulkan/vulkan_rhi_pipeline.cpp
+        runtime/function/render/rhi/vulkan/vulkan_rhi_resource.cpp
+        runtime/function/render/rhi/vulkan/vulkan_rhi_command.cpp
+        runtime/function/render/rhi/vulkan/vulkan_rhi.h
+        runtime/function/render/rhi/vulkan/vulkan_rhi_struct.h
+        runtime/function/render/rhi/vulkan/vulkan_util.cpp
+        runtime/function/render/rhi/vulkan/vulkan_util.h
+
+        # ---- Render 模块: 渲染管线与 pass 基类 (pipeline/) ----
+        runtime/function/render/pipeline/render_pass.cpp
+        runtime/function/render/pipeline/render_pass.h
+        runtime/function/render/pipeline/render_pass_base.cpp
+        runtime/function/render/pipeline/render_pass_base.h
+        runtime/function/render/pipeline/render_pipeline.cpp
+        runtime/function/render/pipeline/render_pipeline.h
+        runtime/function/render/pipeline/render_pipeline_base.cpp
+        runtime/function/render/pipeline/render_pipeline_base.h
+
+        # ---- Render 模块: 具体 pass (pass/) ----
         runtime/function/render/pass/main_camera_pass.cpp
+        runtime/function/render/pass/main_camera_pass_pipeline.cpp
+        runtime/function/render/pass/main_camera_pass_descriptors.cpp
+        runtime/function/render/pass/main_camera_pass_draw.cpp
+        runtime/function/render/pass/main_camera_pass_pipelines.cpp
         runtime/function/render/pass/main_camera_pass.h
         runtime/function/render/pass/direct_light_shadow_pass.cpp
         runtime/function/render/pass/direct_light_shadow_pass.h
         runtime/function/render/pass/ui_pass.cpp
+        runtime/function/render/pass/ui/ui_file_drop.cpp
+        runtime/function/render/pass/ui/ui_asset_panel.cpp
+        runtime/function/render/pass/ui/ui_scene_panel.cpp
+        runtime/function/render/pass/ui/ui_mesh_panel.cpp
+        runtime/function/render/pass/ui/ui_physics_panel.cpp
+        runtime/function/render/pass/ui/ui_skeleton_panel.cpp
+        runtime/function/render/pass/ui/ui_script_panel.cpp
         runtime/function/render/pass/ui_pass.h
-        runtime/function/render/render_pass.cpp
-        runtime/function/render/render_pass.h
-        runtime/function/render/render_pipeline.cpp
-        runtime/function/render/render_pipeline.h
-        runtime/function/render/render_pipeline_base.cpp
-        runtime/function/render/render_pipeline_base.h
-        runtime/function/render/interface/rhi_struct.h
-        runtime/function/render/interface/vulkan/vulkan_util.cpp
-        runtime/function/render/interface/vulkan/vulkan_util.h
-        runtime/function/render/render_mehs.h
-        runtime/function/render/render_common.h
-        runtime/function/render/render_resource_base.cpp
-        runtime/function/render/render_resource_base.h
-        runtime/function/render/render_type.h
-        runtime/function/render/render_resource.cpp
-        runtime/function/render/render_resource.h
-        runtime/function/render/render_scene.cpp
-        runtime/function/render/render_scene.h
-        runtime/function/render/render_swap_context.cpp
-        runtime/function/render/render_swap_context.h
+
+        # ---- Render 模块: GPU 资源 (resource/) ----
+        runtime/function/render/resource/render_resource.cpp
+        runtime/function/render/resource/render_resource_geometry.cpp
+        runtime/function/render/resource/render_resource_texture.cpp
+        runtime/function/render/resource/render_resource_material.cpp
+        runtime/function/render/resource/render_resource.h
+        runtime/function/render/resource/render_resource_base.cpp
+        runtime/function/render/resource/render_resource_base.h
+        runtime/function/render/resource/gltf_loader_internal.h
+        runtime/function/render/resource/gltf_loader_utils.h
+        runtime/function/render/resource/gltf_loader_materials.cpp
+        runtime/function/render/resource/gltf_loader_meshes.cpp
+        runtime/function/render/resource/gltf_loader_animation.cpp
+
+        # ---- Render 模块: ECS 场景 (scene/) ----
+        runtime/function/render/scene/render_scene.cpp
+        runtime/function/render/scene/render_scene.h
 
         # 相机控制器 (function/camera/): 输入 -> 修改相机 Transform
         runtime/function/camera/camera_controller.cpp
         runtime/function/camera/camera_controller.h
 
         # 简单物理系统 (function/physics/): Jolt 封装 + ECS 刚体同步
+        runtime/function/physics/physics_jolt_helpers.h
+        runtime/function/physics/physics_system_impl.h
+        runtime/function/physics/physics_system_impl.cpp
         runtime/function/physics/physics_system.cpp
         runtime/function/physics/physics_system.h
 
         # Lua 脚本系统 (function/script/): 执行 LuaScriptComponent
+        runtime/function/script/lua_entity_api.cpp
+        runtime/function/script/lua_entity_api.h
         runtime/function/script/lua_system.cpp
         runtime/function/script/lua_system.h
 
         # 注意: 组件定义在 resource/res_type/components/，
-        #       RenderScene 在 function/render/render_scene.*
+        #       RenderScene 在 function/render/scene/render_scene.*
         #       (旧的 function/ecs/ 目录已废弃)
 
         # 资源管理 (asset_manager/): glTF/GLB 导入 / 内存缓存 / 异步 / 热重载
@@ -234,6 +274,8 @@ set(CCN_SOURCE_DIR
         runtime/resource/res_type/components/texture_ref_component.h
         runtime/resource/res_type/components/reflection_test_component.h
         runtime/resource/res_type/components/rigid_body_component.h
+        runtime/resource/res_type/components/skeleton_animation.cpp
+        runtime/resource/res_type/components/skeleton_animation_internal.h
         runtime/resource/res_type/components/skeleton_component.h
         runtime/resource/res_type/components/skeleton_component.cpp
         runtime/resource/res_type/components/lua_script_component.h
@@ -244,7 +286,9 @@ set(CCN_SOURCE_DIR
 
         # 编辑器: 场景序列化 (.cscene)
         runtime/editor/scene_serializer.cpp
+        runtime/editor/scene_serializer_components.cpp
         runtime/editor/scene_serializer.h
+        runtime/editor/scene_serializer_internal.h
 )
 
 # 包含目录
