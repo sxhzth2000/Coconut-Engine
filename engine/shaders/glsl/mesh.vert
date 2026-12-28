@@ -58,11 +58,12 @@ layout(set = 0, binding = 1, std430) readonly buffer PerDrawcallBuffer
 
 void main()
 {
-    const VulkanMeshInstance instance = mesh_instances[gl_InstanceIndex];
-    const mat4 model_matrix = instance.model_matrix;
+    // 只按字段访问 SSBO, 不整体拷贝 VulkanMeshInstance:
+    // 整体拷贝会让每个顶点读取 model_matrix + 64 个骨骼矩阵 (约 1040B/顶点)。
+    const mat4 model_matrix = mesh_instances[gl_InstanceIndex].model_matrix;
 
     // ---- 蒙皮: skin_matrix = sum_i weight_i * bone_matrices[joint_i] ----
-    // 非蒙皮顶点 weights 全 0, skin_matrix 保持单位矩阵。
+    // 非蒙皮顶点 weights 全 0, skin_matrix 保持单位矩阵, 不读骨骼数据。
     mat4 skin_matrix = mat4(1.0);
     const float weight_sum = in_weights.x + in_weights.y + in_weights.z + in_weights.w;
     if (weight_sum > 0.0001)
@@ -71,10 +72,10 @@ void main()
         const int j1 = clamp(int(in_joints.y + 0.5), 0, m_max_bones_per_draw - 1);
         const int j2 = clamp(int(in_joints.z + 0.5), 0, m_max_bones_per_draw - 1);
         const int j3 = clamp(int(in_joints.w + 0.5), 0, m_max_bones_per_draw - 1);
-        skin_matrix = in_weights.x * instance.bone_matrices[j0] +
-                      in_weights.y * instance.bone_matrices[j1] +
-                      in_weights.z * instance.bone_matrices[j2] +
-                      in_weights.w * instance.bone_matrices[j3];
+        skin_matrix = in_weights.x * mesh_instances[gl_InstanceIndex].bone_matrices[j0] +
+                      in_weights.y * mesh_instances[gl_InstanceIndex].bone_matrices[j1] +
+                      in_weights.z * mesh_instances[gl_InstanceIndex].bone_matrices[j2] +
+                      in_weights.w * mesh_instances[gl_InstanceIndex].bone_matrices[j3];
     }
 
     const vec4 local_position = skin_matrix * vec4(in_position, 1.0);

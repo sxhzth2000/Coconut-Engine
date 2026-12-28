@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>阴影渲染性能优化记录</title>
+<style>
+  @page { margin: 1.6cm 1.8cm; }
+  body { font-family: "SimSun", "宋体", serif; font-size: 10.5pt; color: #1a1a1a; line-height: 1.5; }
+  h1 { font-family: "SimHei", "黑体", sans-serif; font-size: 19pt; color: #0f2b46; margin: 0 0 4pt 0; text-align: center; }
+  h2 { font-family: "SimHei", "黑体", sans-serif; font-size: 12.5pt; color: #0f2b46; margin: 10pt 0 4pt 0; border-left: 4pt solid #2f6fb3; padding-left: 6pt; }
+  p { font-family: "SimSun", "宋体", serif; font-size: 10.5pt; margin: 0 0 4pt 0; line-height: 1.5; }
+  .meta { font-family: "SimSun", "宋体", serif; font-size: 9.5pt; color: #55606b; text-align: center; margin: 0 0 8pt 0; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 6pt 0; }
+  th { font-family: "SimHei", "黑体", sans-serif; font-size: 10pt; background: #eaf1f8; color: #0f2b46; border: 0.75pt solid #a9bfd6; padding: 4pt 6pt; text-align: center; }
+  td { font-family: "SimSun", "宋体", serif; font-size: 10pt; border: 0.75pt solid #a9bfd6; padding: 4pt 6pt; text-align: center; }
+  td.left { text-align: left; }
+  .good { color: #1a7f37; font-weight: bold; }
+  .note { font-size: 9.5pt; color: #55606b; }
+  .code { font-family: "Consolas", "Courier New", monospace; font-size: 9pt; background: #f3f5f7; }
+  .callout td { font-size: 10pt; text-align: left; }
+</style>
+</head>
+<body>
+
+<h1>阴影渲染性能优化记录</h1>
+<p class="meta">CoconutEngine · 方向光级联阴影（CSM）· 2026-12-29 · RX 5700 / Ryzen 7 3700X / 1920×1080 / Debug 构建</p>
+
+<h2>一、问题定位</h2>
+<p>场景仅有 13 个实体、27 个 draw call（26 个延迟 + 1 个前向）、约 13.3 万顶点 / 22 万三角形，帧率却卡在 50 fps 左右。用 Vulkan GPU 时间戳与 CPU 分段计时实测：GPU 单帧 18.4 ms，其中方向光阴影 pass <b>13.9 ms</b>、主通道（G-Buffer + 延迟光照 + 半透明）4.4 ms、UI 0.04 ms；CPU 侧每帧计算仅 5.8 ms，<span class="code">vkQueuePresentKHR</span> 阻塞 13.2 ms 等待 GPU 信号量。结论：瓶颈在 GPU 的阴影 pass，且每帧 26 个 draw 原样重画 4 级级联，没有任何视锥裁剪。</p>
+
+<h2>二、优化 1：级联阴影按视锥切片裁剪</h2>
+<p>为每个 draw call 建立世界空间 AABB（局部 AABB 按索引段缓存，蒙皮物体按每根骨骼受影响顶点的局部 AABB 变换后取并集）；渲染管线为每级级联输出视锥切片的 8 个光空间角点。阴影 pass 绘制前做严格相交测试：把投射物 AABB 沿光线方向（光空间 +Z）扫掠并与切片深度区间求交，再与切片六面体做 SAT 判定，不相交则整块跳过。实测 <b>50.2 → 79.5 fps</b>（19.91 → 12.65 ms），A/B 对照下静态区域逐像素一致。</p>
+
+<h2>三、优化 2：顶点着色器 SSBO 整块拷贝修复</h2>
+<p>反汇编 SPIR-V 发现，<span class="code">direct_light_shadow.vert</span> 与 <span class="code">mesh.vert</span> 中的 <span class="code">const VulkanMeshInstance instance = mesh_instances[gl_InstanceIndex];</span> 被编译为整结构体 <span class="code">OpLoad</span>（model_matrix + 64 个骨骼矩阵，约 1040 B/顶点），每个顶点都要读一遍；阴影 pass 每帧约 260 万顶点，SSBO 流量约 2.7 GB。改为直接按字段索引 <span class="code">mesh_instances[gl_InstanceIndex].model_matrix</span> / <span class="code">.bone_matrices[jN]</span>，非蒙皮顶点不读骨骼数据。反汇编确认整块 load 为 0，spv 体积 7664→3308 B、9140→4768 B。实测 <b>79.5 → 136.5 fps</b>（12.65 → 7.17 ms）。</p>
+
+<h2>四、无效尝试：把阴影图集从 4096 降到 2048</h2>
+<p>将图集 4096→2048（每级 tile 1024）后，远景 79.8 fps / 12.63 ms、近景 78.7 fps / 12.64 ms，帧时间与 4096 几乎相同，阴影边缘却变粗。这反过来证明瓶颈在顶点与带宽、不在填充率。该改动已回退到 4096。</p>
+
+<h2>五、帧率对比</h2>
+<table>
+  <tr>
+    <th style="width:34%;">阶段</th>
+    <th style="width:22%;">默认远景 FPS（帧时间）</th>
+    <th style="width:22%;">近景 FPS（帧时间）</th>
+    <th style="width:22%;">较初始提升</th>
+  </tr>
+  <tr>
+    <td class="left">初始基线</td>
+    <td>50.2（19.91 ms）</td>
+    <td>51.6（19.07 ms）</td>
+    <td>—</td>
+  </tr>
+  <tr>
+    <td class="left">＋ 阴影按视锥切片裁剪</td>
+    <td>79.5（12.65 ms）</td>
+    <td>78.4（12.63 ms）</td>
+    <td>+58% / +52%</td>
+  </tr>
+  <tr>
+    <td class="left">＋ 顶点着色器 SSBO 修复</td>
+    <td class="good">136.5（7.17 ms）</td>
+    <td class="good">136.3（8.08 ms）</td>
+    <td class="good">+172% / +164%</td>
+  </tr>
+</table>
+<p class="note">注：近景为相机位于 (0, 1.55, 6.4)、俯仰 -0.13 rad 的姿态；数据均由引擎内置统计面板读取。2048 图集实验未计入优化步骤，已回退。</p>
+
+<h2>六、结论与后续</h2>
+<p>两项有效改动叠加后帧时间从约 19.9 ms 降至约 7.2 ms，提升约 2.7 倍，且未降低阴影分辨率或画质。后续预计瓶颈转向 CPU（Debug 构建开启 validation，每帧约 5.8 ms）与主通道 G-Buffer / 延迟光照；可先以 Release 构建复核，再决定下一步优化点。</p>
+
+</body>
+</html>

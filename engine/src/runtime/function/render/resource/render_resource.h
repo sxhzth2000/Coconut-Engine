@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <vulkan/vulkan.hpp>
@@ -254,6 +255,13 @@ namespace Coconut {
                                 glm::vec3& out_max,
                                 const SkeletonComponent* skeleton = nullptr) const;
 
+        // 为每个 draw call 计算保守的世界空间 AABB, 写入 RenderDrawCall::world_bounds。
+        // 用于阴影 pass 按级联光空间盒裁剪投射物。
+        //   - 局部 (骨骼绑定空间) AABB 按索引范围缓存, 只有首次见到该段几何时遍历 CPU 镜像;
+        //   - 非蒙皮: 局部 AABB 8 个角点 × world_matrix;
+        //   - 蒙皮: 每个骨骼 skin_matrix 展开局部 AABB 后取并集 (保守覆盖当前姿态)。
+        void updateDrawCallWorldBounds(std::vector<RenderDrawCall>& draw_calls);
+
         // 顶点/索引总数 (追加图元后更新)
         uint32_t vertexCount() const { return m_global_render_resource._vertex_count; }
         uint32_t indexCount() const;
@@ -297,6 +305,21 @@ namespace Coconut {
         std::vector<MeshVertexUV>            m_cpu_uvs;
         std::vector<MeshVertexSkin>          m_cpu_skins;
         std::vector<uint32_t>                m_cpu_indices;
+
+        // 局部 AABB 缓存: key = (index_start << 32) | index_count。
+        // 几何重建 (resetGpuGeometry) 时清空。
+        struct CachedBounds {
+            glm::vec3 min{0.0f};
+            glm::vec3 max{0.0f};
+            bool      valid{false};
+        };
+        struct CachedLocalBounds {
+            // 全部顶点 (绑定姿态)
+            CachedBounds overall;
+            // 每根骨骼影响顶点的绑定空间 AABB (仅蒙皮网格填充)
+            std::vector<CachedBounds> joints;
+        };
+        std::unordered_map<uint64_t, CachedLocalBounds> m_local_bounds_cache;
 
         // 把 CPU 镜像整体上传到 GPU (旧缓冲进入延迟销毁队列)
         void rebuildMeshBuffers();

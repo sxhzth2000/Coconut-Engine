@@ -1,7 +1,7 @@
 //
 // DirectLightShadowPass: directional light cascaded shadow map (depth-only)
 //
-// 一张 4096x4096 D32 图集按 2x2 切成 k_shadow_cascade_count (4) 个 tile,
+// 一张 4096x4096 (k_shadow_atlas_size) D32 图集按 2x2 切成 k_shadow_cascade_count (4) 个 tile,
 // 每级级联用 viewport/scissor 写自己的 tile, 由 RenderPipeline 每帧提供
 // 各级的光空间矩阵 (近级覆盖小范围高密度, 远级覆盖大范围)。
 //
@@ -45,6 +45,14 @@ namespace Coconut {
             return m_light_space_matrices;
         }
 
+        // 每级级联对应的相机视锥切片 8 角点 (已是各级 light_space_matrix 的 clip/NDC 坐标),
+        // 用于阴影投射物剔除: 只有阴影能落入该切片接收区域的物体才需要绘制。
+        void setCascadeSliceCorners(
+            const std::array<std::array<glm::vec3, 8>, k_shadow_cascade_count>& corners) {
+            m_slice_corners = corners;
+            m_has_slice_corners = true;
+        }
+
     private:
         void setupShadowMap();
         void setupRenderPass();
@@ -59,6 +67,8 @@ namespace Coconut {
         bool     m_ready{false};
 
         std::array<glm::mat4, k_shadow_cascade_count> m_light_space_matrices{};
+        std::array<std::array<glm::vec3, 8>, k_shadow_cascade_count> m_slice_corners{};
+        bool m_has_slice_corners{false};
 
         FramebufferAttachment m_shadow_attachment{};
         vk::Sampler           m_shadow_sampler{nullptr};

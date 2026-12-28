@@ -1,6 +1,8 @@
 #include "direct_light_shadow_pass.h"
 
+#include <algorithm>
 #include <array>
+#include <limits>
 
 #include "runtime/function/render/common/render_mesh.h"
 #include "runtime/core/base/macro.h"
@@ -11,6 +13,141 @@ namespace Coconut {
 
     namespace {
         constexpr vk::Format k_shadow_depth_format = vk::Format::eD32Sfloat;
+
+        // ---- 阴影投射物裁剪 (Cascade Frustum Culling) ----
+        //
+        // 每级级联只服务相机视锥 [split_{c-1}, split_c] 切片内的接收片元。
+        // 一个投射物需要绘制, 当且仅当它的阴影体积 (世界 AABB 沿光线方向扫掠)
+        // 与这个切片 (凸六面体) 相交。
+        //
+        // 光空间 VP 是正交投影, 在 clip/NDC 空间里:
+        //   - 光线方向恰好沿 +Z (沿光线走, 深度 z 增大);
+        //   - 世界 AABB 变成光空间 AABB (取变换后角点包围盒, 保守),
+        //     其阴影体积就是同一 xy 矩形沿 +Z 半无限延伸, 与切片 z 区间求交后
+        //     得到一个轴对齐盒子 B。
+        // 于是问题化为两个凸多面体 (盒 B 与切片六面体) 的相交测试, 用 SAT 精确判定:
+        //   分离轴 ∈ {盒 3 轴, 切片 6 个面法线, 切片 12 条边 × 盒 3 轴}。
+        //
+        // 比"投射物 AABB vs 级联光空间正交盒"紧得多: 光空间盒只是切片在光空间
+        // 投影的 AABB, 远处级联下几乎包住整个场景; 而这里要求阴影真的能落在
+        // 切片体积上, 能把挡在切片后面 / 投影只是擦过包围盒的物体全部剔除。
+
+        struct SliceCullVolume {
+            struct Axis {
+                glm::vec3 normal{0.0f};
+                float     slice_min{0.0f};
+                float     slice_max{0.0f};
+            };
+            std::array<Axis, 48> axes{};
+            uint32_t             axis_count{0};
+            float                slice_zmin{0.0f};
+            float                slice_zmax{0.0f};
+        };
+
+        void addSliceAxis(SliceCullVolume& volume, const glm::vec3& axis,
+                          const std::array<glm::vec3, 8>& corners) {
+            const float length = glm::length(axis);
+            if (length < 1e-7f || volume.axis_count >= volume.axes.size()) {
+                return;
+            }
+            const glm::vec3 normal = axis / length;
+            float min_proj = std::numeric_limits<float>::max();
+            float max_proj = std::numeric_limits<float>::lowest();
+            for (const glm::vec3& corner : corners) {
+                const float proj = glm::dot(corner, normal);
+                min_proj = std::min(min_proj, proj);
+                max_proj = std::max(max_proj, proj);
+            }
+            volume.axes[volume.axis_count++] = SliceCullVolume::Axis{normal, min_proj, max_proj};
+        }
+
+        SliceCullVolume buildSliceCullVolume(const std::array<glm::vec3, 8>& corners) {
+            SliceCullVolume volume{};
+            volume.slice_zmin = std::numeric_limits<float>::max();
+            volume.slice_zmax = std::numeric_limits<float>::lowest();
+            for (const glm::vec3& c : corners) {
+                volume.slice_zmin = std::min(volume.slice_zmin, c.z);
+                volume.slice_zmax = std::max(volume.slice_zmax, c.z);
+            }
+
+            // 角点拓扑: 0..3 近环, 4..7 远环, 环内顺序 (-x,-y)->(+x,-y)->(+x,+y)->(-x,+y)
+            static constexpr int k_faces[6][4] = {
+                {0, 1, 2, 3}, {4, 5, 6, 7},
+                {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7},
+            };
+            for (const auto& face : k_faces) {
+                const glm::vec3 c0 = corners[face[0]];
+                const glm::vec3 c1 = corners[face[1]];
+                const glm::vec3 c2 = corners[face[2]];
+                const glm::vec3 c3 = corners[face[3]];
+                addSliceAxis(volume, glm::cross(c2 - c0, c3 - c1), corners);
+            }
+
+            addSliceAxis(volume, glm::vec3(1.0f, 0.0f, 0.0f), corners);
+            addSliceAxis(volume, glm::vec3(0.0f, 1.0f, 0.0f), corners);
+            addSliceAxis(volume, glm::vec3(0.0f, 0.0f, 1.0f), corners);
+
+            static constexpr int k_edges[12][2] = {
+                {0, 1}, {1, 2}, {2, 3}, {3, 0},
+                {4, 5}, {5, 6}, {6, 7}, {7, 4},
+                {0, 4}, {1, 5}, {2, 6}, {3, 7},
+            };
+            const glm::vec3 box_axes[3] = {{1.0f, 0.0f, 0.0f},
+                                           {0.0f, 1.0f, 0.0f},
+                                           {0.0f, 0.0f, 1.0f}};
+            for (const auto& edge : k_edges) {
+                const glm::vec3 dir = corners[edge[1]] - corners[edge[0]];
+                for (const glm::vec3& box_axis : box_axes) {
+                    addSliceAxis(volume, glm::cross(dir, box_axis), corners);
+                }
+            }
+            return volume;
+        }
+
+        // 投射物世界 AABB 沿光线扫掠后, 是否与当前级联的接收切片相交。
+        bool boundsCastIntoSlice(const RenderBounds& bounds,
+                                 const glm::mat4& light_space_matrix,
+                                 const SliceCullVolume& slice) {
+            if (!bounds.valid) {
+                return true;  // 无包围盒信息: 保守不裁剪
+            }
+
+            // 世界 AABB -> 光空间 clip (正交投影 w=1): 取 8 角点包围盒
+            glm::vec3 mn(std::numeric_limits<float>::max());
+            glm::vec3 mx(std::numeric_limits<float>::lowest());
+            for (int corner = 0; corner < 8; ++corner) {
+                const glm::vec3 p((corner & 1) ? bounds.max.x : bounds.min.x,
+                                  (corner & 2) ? bounds.max.y : bounds.min.y,
+                                  (corner & 4) ? bounds.max.z : bounds.min.z);
+                const glm::vec4 clip = light_space_matrix * glm::vec4(p, 1.0f);
+                mn = glm::min(mn, glm::vec3(clip));
+                mx = glm::max(mx, glm::vec3(clip));
+            }
+
+            // 阴影体积 = 盒沿 +Z 延伸到无穷; 与切片 z 区间求交
+            if (mn.z > slice.slice_zmax) {
+                return false;
+            }
+            const float z_lo = std::max(mn.z, slice.slice_zmin);
+            const float z_hi = slice.slice_zmax;
+            const glm::vec3 center((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f,
+                                   (z_lo + z_hi) * 0.5f);
+            const glm::vec3 half((mx.x - mn.x) * 0.5f, (mx.y - mn.y) * 0.5f,
+                                 (z_hi - z_lo) * 0.5f);
+
+            const float eps = 1e-4f;
+            for (uint32_t i = 0; i < slice.axis_count; ++i) {
+                const SliceCullVolume::Axis& axis = slice.axes[i];
+                const float c = glm::dot(center, axis.normal);
+                const float r = std::abs(axis.normal.x) * half.x +
+                                std::abs(axis.normal.y) * half.y +
+                                std::abs(axis.normal.z) * half.z;
+                if (c + r < axis.slice_min - eps || c - r > axis.slice_max + eps) {
+                    return false;  // 找到分离轴
+                }
+            }
+            return true;
+        }
     }
 
     void DirectLightShadowPass::init(const RenderPassInitInfo* info) {
@@ -377,6 +514,9 @@ namespace Coconut {
             cmd.setDepthBias(1.0f, 0.0f, 1.5f);
 
             const glm::mat4& light_space_matrix = m_light_space_matrices[cascade];
+            const SliceCullVolume slice_volume =
+                m_has_slice_corners ? buildSliceCullVolume(m_slice_corners[cascade])
+                                    : SliceCullVolume{};
             cmd.pushConstants(m_pipeline_layout, vk::ShaderStageFlagBits::eVertex, 0,
                               sizeof(glm::mat4), &light_space_matrix);
 
@@ -384,6 +524,12 @@ namespace Coconut {
                 const auto& dc = draws[i];
                 if (dc.index_count == 0) continue;
                 if (i >= k_max_draw_calls) break;
+
+                // 剔除阴影体积与当前级联接收切片不相交的投射物
+                if (m_has_slice_corners &&
+                    !boundsCastIntoSlice(dc.world_bounds, light_space_matrix, slice_volume)) {
+                    continue;
+                }
 
                 const std::vector<uint32_t> dynamic_offsets = {
                     static_cast<uint32_t>(k_per_draw_offset + frame_index * k_per_draw_frame_stride + i * k_per_draw_stride)};

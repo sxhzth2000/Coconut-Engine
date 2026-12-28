@@ -21,6 +21,13 @@
 
 namespace Coconut {
 
+    // 世界空间轴对齐包围盒 (保守): 供阴影级联裁剪等可见性判断
+    struct RenderBounds {
+        glm::vec3 min{0.0f};
+        glm::vec3 max{0.0f};
+        bool      valid{false};
+    };
+
     // 一个绘制调用 (由 ECS 生成)
     struct RenderDrawCall {
         entt::entity entity{entt::null};
@@ -32,6 +39,8 @@ namespace Coconut {
         uint32_t     sort_order{0};     // 显式绘制顺序 (来自 SceneOrderComponent)
         // 蒙皮网格所属 skin 下标 (-1 = 非蒙皮, 顶点流权重全 0, 不做蒙皮变换)
         int32_t      skin_index{-1};
+        // 每帧由 RenderResource 填充的保守世界空间 AABB (无效时不裁剪)
+        RenderBounds world_bounds{};
     };
 
     class RenderScene {

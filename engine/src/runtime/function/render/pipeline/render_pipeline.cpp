@@ -43,6 +43,11 @@ namespace Coconut {
 
         struct ShadowCascadeData {
             std::array<glm::mat4, k_shadow_cascade_count> matrices{};
+            // 每级相机视锥切片 (接收阴影区域) 的 8 个角点, 光空间投影坐标 (clip/NDC, w=1)。
+            // 顺序: 索引 0..3 为近平面环, 4..7 为远平面环; 每环按
+            // (-x,-y) -> (+x,-y) -> (+x,+y) -> (-x,+y) 排列。
+            // 阴影 pass 用它与沿光线扫掠的投射物包围盒做相交测试。
+            std::array<std::array<glm::vec3, 8>, k_shadow_cascade_count> slice_corners{};
             glm::vec4 splits{1.0f, 2.0f, 4.0f, 8.0f};
             glm::vec4 bias{0.001f};
             glm::vec4 texel_world{0.01f};
@@ -102,25 +107,27 @@ namespace Coconut {
                 float min_z = std::numeric_limits<float>::max();
                 float max_z = std::numeric_limits<float>::lowest();
 
-                for (int zi = 0; zi < 2; ++zi) {
-                    const float depth = (zi == 0) ? slice_near : slice_far;
+                // 切片角点: 近环在前, 远环在后, 环内顺序固定 (供阴影 culling 拓扑使用)
+                static constexpr int k_ring[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+                std::array<glm::vec3, 8> slice_world_corners{};
+                for (int layer = 0; layer < 2; ++layer) {
+                    const float depth = (layer == 0) ? slice_near : slice_far;
                     const float half_h = tan_half_fov * depth;
                     const float half_w = half_h * aspect;
-                    for (int yi = -1; yi <= 1; yi += 2) {
-                        for (int xi = -1; xi <= 1; xi += 2) {
-                            const glm::vec3 world_corner =
-                                eye + cam_forward * depth +
-                                cam_right * (half_w * static_cast<float>(xi)) +
-                                cam_up * (half_h * static_cast<float>(yi));
-                            const glm::vec3 lp =
-                                glm::vec3(light_view * glm::vec4(world_corner, 1.0f));
-                            min_x = std::min(min_x, lp.x);
-                            max_x = std::max(max_x, lp.x);
-                            min_y = std::min(min_y, lp.y);
-                            max_y = std::max(max_y, lp.y);
-                            min_z = std::min(min_z, lp.z);
-                            max_z = std::max(max_z, lp.z);
-                        }
+                    for (int k = 0; k < 4; ++k) {
+                        const glm::vec3 world_corner =
+                            eye + cam_forward * depth +
+                            cam_right * (half_w * static_cast<float>(k_ring[k][0])) +
+                            cam_up * (half_h * static_cast<float>(k_ring[k][1]));
+                        slice_world_corners[layer * 4 + k] = world_corner;
+                        const glm::vec3 lp =
+                            glm::vec3(light_view * glm::vec4(world_corner, 1.0f));
+                        min_x = std::min(min_x, lp.x);
+                        max_x = std::max(max_x, lp.x);
+                        min_y = std::min(min_y, lp.y);
+                        max_y = std::max(max_y, lp.y);
+                        min_z = std::min(min_z, lp.z);
+                        max_z = std::max(max_z, lp.z);
                     }
                 }
 
@@ -154,6 +161,10 @@ namespace Coconut {
                 glm::mat4 light_proj = glm::orthoRH_ZO(left, right, top, bottom, near_d, far_d);
 
                 out.matrices[c] = light_proj * light_view;
+                for (int k = 0; k < 8; ++k) {
+                    out.slice_corners[c][k] = glm::vec3(
+                        out.matrices[c] * glm::vec4(slice_world_corners[k], 1.0f));
+                }
                 out.splits[c] = slice_far;
                 out.bias[c] = k_shadow_depth_bias_world / (far_d - near_d);
                 out.texel_world[c] = texel_world;
@@ -446,6 +457,7 @@ namespace Coconut {
 
             if (m_direct_light_shadow_pass) {
                 m_direct_light_shadow_pass->setLightSpaceMatrices(cascades.matrices);
+                m_direct_light_shadow_pass->setCascadeSliceCorners(cascades.slice_corners);
             }
         }
 
@@ -485,6 +497,9 @@ namespace Coconut {
 
         global_resource._render_scene.collectDrawCalls(eye, global_resource._opaque_draw_calls,
                                                        global_resource._transparent_draw_calls);
+
+        // 为不透明 draw call 计算保守世界空间包围盒 (阴影 pass 按级联光空间盒裁剪投射物)
+        resource->updateDrawCallWorldBounds(global_resource._opaque_draw_calls);
 
         // 透明: 远的先画
         std::sort(global_resource._transparent_draw_calls.begin(),

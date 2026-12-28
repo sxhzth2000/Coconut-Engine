@@ -292,6 +292,7 @@ namespace Coconut {
         m_cpu_uvs.clear();
         m_cpu_skins.clear();
         m_cpu_indices.clear();
+        m_local_bounds_cache.clear();
         rebuildMeshBuffers();  // 旧 mesh buffer 进入延迟销毁队列
 
         // ---------------------------------------------------------------

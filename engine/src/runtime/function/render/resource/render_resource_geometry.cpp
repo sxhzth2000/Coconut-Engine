@@ -99,6 +99,125 @@ namespace Coconut {
     }
 
 
+    namespace {
+        inline glm::vec3 boundsCorner(const glm::vec3& mn, const glm::vec3& mx, int index) {
+            return glm::vec3((index & 1) ? mx.x : mn.x,
+                             (index & 2) ? mx.y : mn.y,
+                             (index & 4) ? mx.z : mn.z);
+        }
+    }  // namespace
+
+
+    void RenderResource::updateDrawCallWorldBounds(std::vector<RenderDrawCall>& draw_calls) {
+        const auto& registry = m_global_render_resource._render_scene.registry();
+
+        for (RenderDrawCall& draw_call : draw_calls) {
+            draw_call.world_bounds.valid = false;
+            if (draw_call.index_count == 0) {
+                continue;
+            }
+
+            // 局部 (绑定空间) AABB: 同一段索引几何只算一次
+            const uint64_t cache_key =
+                (static_cast<uint64_t>(draw_call.index_start) << 32) |
+                static_cast<uint64_t>(draw_call.index_count);
+            auto it = m_local_bounds_cache.find(cache_key);
+            if (it == m_local_bounds_cache.end()) {
+                CachedLocalBounds local{};
+                local.overall.min = glm::vec3(std::numeric_limits<float>::max());
+                local.overall.max = glm::vec3(std::numeric_limits<float>::lowest());
+
+                auto expand_bounds = [](CachedBounds& b, const glm::vec3& p) {
+                    b.min = glm::min(b.min, p);
+                    b.max = glm::max(b.max, p);
+                    b.valid = true;
+                };
+
+                const size_t begin = draw_call.index_start;
+                const size_t end = std::min<size_t>(
+                    begin + static_cast<size_t>(draw_call.index_count), m_cpu_indices.size());
+                for (size_t i = begin; i < end; ++i) {
+                    const uint32_t vertex_index = m_cpu_indices[i];
+                    if (vertex_index >= m_cpu_positions.size()) {
+                        continue;
+                    }
+                    const glm::vec3 p(m_cpu_positions[vertex_index].position);
+                    expand_bounds(local.overall, p);
+
+                    if (vertex_index >= m_cpu_skins.size()) {
+                        continue;
+                    }
+                    const MeshVertexSkin& skin = m_cpu_skins[vertex_index];
+                    for (int c = 0; c < 4; ++c) {
+                        if (skin.weights[c] <= 1e-6f) {
+                            continue;
+                        }
+                        const int32_t joint = static_cast<int32_t>(std::lround(skin.joints[c]));
+                        if (joint < 0 || joint >= static_cast<int32_t>(k_max_bones_per_draw)) {
+                            continue;
+                        }
+                        if (local.joints.size() <= static_cast<size_t>(joint)) {
+                            local.joints.resize(static_cast<size_t>(joint) + 1);
+                        }
+                        if (!local.joints[static_cast<size_t>(joint)].valid) {
+                            local.joints[static_cast<size_t>(joint)].min =
+                                glm::vec3(std::numeric_limits<float>::max());
+                            local.joints[static_cast<size_t>(joint)].max =
+                                glm::vec3(std::numeric_limits<float>::lowest());
+                        }
+                        expand_bounds(local.joints[static_cast<size_t>(joint)], p);
+                    }
+                }
+                it = m_local_bounds_cache.emplace(cache_key, std::move(local)).first;
+            }
+
+            const CachedLocalBounds& local = it->second;
+            if (!local.overall.valid) {
+                continue;
+            }
+
+            glm::vec3 world_min(std::numeric_limits<float>::max());
+            glm::vec3 world_max(std::numeric_limits<float>::lowest());
+            auto expand_corners = [&](const CachedBounds& b, const glm::mat4& matrix) {
+                if (!b.valid) {
+                    return;
+                }
+                for (int corner = 0; corner < 8; ++corner) {
+                    const glm::vec3 p =
+                        glm::vec3(matrix * glm::vec4(boundsCorner(b.min, b.max, corner), 1.0f));
+                    world_min = glm::min(world_min, p);
+                    world_max = glm::max(world_max, p);
+                }
+            };
+
+            const SkeletonComponent* skeleton = nullptr;
+            if (draw_call.skin_index >= 0 && draw_call.entity != entt::null) {
+                skeleton = registry.try_get<SkeletonComponent>(draw_call.entity);
+            }
+
+            // 绑定姿态整体盒兜底 (未蒙皮 / 零权重顶点 / 关节越界)
+            expand_corners(local.overall, draw_call.world_matrix);
+
+            if (skeleton && !skeleton->joints.empty() && !local.joints.empty()) {
+                // 蒙皮顶点 = Σ w_j * (skin_j * p), 是各骨骼变换结果的凸组合:
+                // 每根骨骼只取"受它影响的顶点"的局部 AABB 变换到世界后取并集,
+                // 比把整只模型 AABB 套到每根骨骼上紧得多。
+                const size_t joint_count = std::min(
+                    {local.joints.size(), skeleton->joints.size(),
+                     static_cast<size_t>(k_max_bones_per_draw)});
+                for (size_t j = 0; j < joint_count; ++j) {
+                    expand_corners(local.joints[j],
+                                   draw_call.world_matrix * skeleton->joints[j].skin_matrix);
+                }
+            }
+
+            draw_call.world_bounds.min = world_min;
+            draw_call.world_bounds.max = world_max;
+            draw_call.world_bounds.valid = true;
+        }
+    }
+
+
     void RenderResource::rebuildMeshBuffers() {
         if (!m_rhi) {
             return;
